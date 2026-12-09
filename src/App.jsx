@@ -1158,6 +1158,7 @@ export default function App() {
         : [];
 
       const firstFamily = cleanedFamilyEntries[0] || null;
+      const lockedDate = getTodayStr();
 
       const payload = {
         studentId: currentUser.id,
@@ -1171,7 +1172,7 @@ export default function App() {
         pagesReadToday,
         cumulativePages,
         isCompleted,
-        date: readingForm.date || getTodayStr(),
+        date: lockedDate,
         companionType,
         companionNote: "",
         familyMemberRead: familyActive && cleanedFamilyEntries.length > 0,
@@ -2654,15 +2655,13 @@ export default function App() {
 
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">
-                    Okuma Tarihi
+                    Okuma Tarihi (Değiştirilemez)
                   </label>
                   <input
                     type="date"
-                    value={readingForm.date}
-                    onChange={(e) =>
-                      setReadingForm({ ...readingForm, date: e.target.value })
-                    }
-                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    value={readingForm.date || getTodayStr()}
+                    readOnly
+                    className="w-full px-3 py-2 rounded-xl border border-slate-200 bg-slate-100 text-slate-600 text-sm cursor-not-allowed select-none"
                   />
                 </div>
 
@@ -2901,7 +2900,7 @@ export default function App() {
                               author: r.author || "",
                               totalPages: String(r.totalPages || ""),
                               pagesReadToday: String(r.pagesReadToday || ""),
-                              date: r.date || getTodayStr(),
+                              date: getTodayStr(),
                               companionType:
                                 r.companionType || COMPANION_OPTIONS[0],
                               familyEntries:
