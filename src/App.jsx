@@ -4,7 +4,6 @@ import {
   doc,
   getDocs,
   addDoc,
-  setDoc,
   updateDoc,
   onSnapshot,
   query,
@@ -39,6 +38,9 @@ import {
   HeartHandshake,
   DatabaseBackup,
   Upload,
+  Sparkles,
+  Info,
+  Trophy,
 } from "lucide-react";
 
 const COLS = {
@@ -137,6 +139,123 @@ function calculateBestStreak(userReadings) {
   return best;
 }
 
+function getFamilyEntriesFromReading(r) {
+  if (Array.isArray(r.familyEntries) && r.familyEntries.length > 0) {
+    return r.familyEntries.filter(
+      (f) =>
+        (f.relation || "").trim() ||
+        (f.bookTitle || "").trim() ||
+        (Number(f.pagesRead) || 0) > 0 ||
+        (f.note || "").trim()
+    );
+  }
+  if (
+    r.familyMemberRead ||
+    (r.familyMemberRelation || "").trim() ||
+    (r.familyBookTitle || "").trim() ||
+    (Number(r.familyPagesRead) || 0) > 0 ||
+    (r.familyNote || "").trim()
+  ) {
+    return [
+      {
+        relation: (r.familyMemberRelation || "Aile Yakını").trim(),
+        bookTitle: (r.familyBookTitle || "").trim(),
+        pagesRead: Number(r.familyPagesRead) || 0,
+        note: (r.familyNote || "").trim(),
+      },
+    ];
+  }
+  return [];
+}
+
+function calculateScoreBreakdown(userReadings) {
+  const list = Array.isArray(userReadings) ? userReadings : [];
+  const childPages = list.reduce(
+    (s, r) => s + (Number(r.pagesReadToday) || 0),
+    0
+  );
+  const uniqueDaysCount = new Set(
+    list.map((r) => formatDateOnly(r.date || r.createdAt))
+  ).size;
+  const dailyBonus = uniqueDaysCount * 10;
+
+  const bookMap = {};
+  for (const r of list) {
+    const key = `${(r.bookTitle || "").trim().toLowerCase()}__${(r.author || "")
+      .trim()
+      .toLowerCase()}`;
+    if (!bookMap[key]) {
+      bookMap[key] = {
+        totalPages: Number(r.totalPages) || 0,
+        readPages: 0,
+        isCompleted: false,
+      };
+    }
+    bookMap[key].readPages += Number(r.pagesReadToday) || 0;
+    if (Number(r.totalPages) > bookMap[key].totalPages) {
+      bookMap[key].totalPages = Number(r.totalPages);
+    }
+    if (r.isCompleted || bookMap[key].readPages >= bookMap[key].totalPages) {
+      bookMap[key].isCompleted = true;
+    }
+  }
+  const completedBooksCount = Object.values(bookMap).filter(
+    (b) => b.isCompleted
+  ).length;
+  const completionBonus = completedBooksCount * 30;
+
+  const streak = calculateStreak(list);
+  let streakBonus = 0;
+  if (streak >= 14) {
+    streakBonus = 50 + Math.floor((streak - 14) / 7) * 50;
+  } else if (streak >= 7) {
+    streakBonus = 40;
+  } else if (streak >= 3) {
+    streakBonus = 15;
+  }
+
+  const childScore = childPages + dailyBonus + completionBonus + streakBonus;
+
+  const allFamilyEntries = list.flatMap((r) => getFamilyEntriesFromReading(r));
+  const familyPages = allFamilyEntries.reduce(
+    (s, f) => s + (Number(f.pagesRead) || 0),
+    0
+  );
+  const uniqueFamilyMembers = new Set(
+    allFamilyEntries
+      .map((f) => (f.relation || "").trim().toLowerCase())
+      .filter(Boolean)
+  );
+  const cappedMemberCount = Math.min(uniqueFamilyMembers.size, 3);
+  const familyMemberBonus = cappedMemberCount * 10;
+  const familyPagePoints = Math.floor(familyPages / 4);
+  const rawFamilyScore = familyPagePoints + familyMemberBonus;
+
+  const familyCap = Math.floor(childScore * 0.3);
+  const familyScore = Math.min(rawFamilyScore, familyCap);
+  const totalScore = childScore + familyScore;
+
+  return {
+    childPages,
+    uniqueDaysCount,
+    dailyBonus,
+    completedBooksCount,
+    completionBonus,
+    streak,
+    streakBonus,
+    childScore,
+    familyPages,
+    familyMemberCount: uniqueFamilyMembers.size,
+    cappedMemberCount,
+    familyPagePoints,
+    familyMemberBonus,
+    rawFamilyScore,
+    familyCap,
+    familyScore,
+    totalScore,
+  };
+}
+
 function getStudentBadges(pages, completedBooksCount, streak) {
   return [
     {
@@ -188,50 +307,56 @@ function getMotivationFeedback({
   gapToLeader,
   readToday,
 }) {
-  const messages = [];
+  const notes = [];
 
-  if (!readToday) {
-    messages.push(
-      streak > 0
-        ? `Bugün henüz okuma girmedin! ${streak} günlük serini korumak için bugün birkaç sayfa okuman yeterli.`
-        : "Bugün kısa bir okuma molasıyla yeni bir okuma serisi başlatabilirsin."
+  if (streak > 0 && !readToday) {
+    notes.push(
+      `${streak} günlük okuma serin var — desteklenmeli! Bugün birkaç sayfa okuyarak zinciri kırılmaktan kurtarabilirsin.`
+    );
+  } else if (streak > 0 && readToday) {
+    notes.push(
+      `${streak} günlük serin gayet güzel ilerliyor; bu ivme desteklenmeli, yarın da kısa bir okumayla sürdür!`
+    );
+  } else if (!readToday) {
+    notes.push(
+      "Bugün henüz okuma girilmedi; birkaç sayfalık kısa bir başlangıçla yeni bir seri başlatabilirsin."
     );
   } else {
-    messages.push(
-      `Bugünkü okuman kaydedildi! ${streak} günlük serin devam ediyor.`
+    notes.push("Bugünkü okuman kaydedildi; ilk seri günün hayırlı olsun!");
+  }
+
+  if (bestStreak >= 2) {
+    notes.push(
+      bestStreak > streak
+        ? `En uzun serin ${bestStreak} gündü; şu an ${streak} gündesin, rekor için desteklenmeli!`
+        : `Şu anki ${streak} günlük serin aynı zamanda en iyi serin — korumak için küçük bir adım yeter.`
     );
   }
 
   if (rank === 1 && classSize > 1) {
-    messages.push(
-      "Harika iş! Şu an sınıfında sayfa sayısında zirvedesin — yerini korumaya devam!"
+    notes.push(
+      "Sınıfında sayfa sayısında ilk sıradaki yerin güzel; düzenli okuman desteklenmeli."
     );
   } else if (rank > 1 && gapToLeader > 0) {
-    messages.push(
-      `Sınıf birincisiyle aranda ${gapToLeader} sayfa fark var. Küçük ama düzenli adımlarla bu fark kapanır.`
+    notes.push(
+      `Sınıf birincisiyle aranda ${gapToLeader} sayfa fark var; her gün eklenen sayfalar farkı eritir.`
     );
   }
 
   const nextMilestone = [100, 250, 500, 1000, 2000].find((m) => myPages < m);
   if (nextMilestone) {
-    messages.push(
-      `${nextMilestone} sayfa hedefine yalnızca ${nextMilestone - myPages} sayfa kaldı.`
-    );
-  }
-
-  if (bestStreak > streak && bestStreak >= 2) {
-    messages.push(
-      `En iyi serin ${bestStreak} gündü; bu rekoru geçmeye çok yakınsın!`
+    notes.push(
+      `${nextMilestone} sayfa hedefine ${nextMilestone - myPages} sayfa kaldı.`
     );
   }
 
   if (completedBooksCount === 0 && myPages >= 50) {
-    messages.push(
-      "Sayfa birikimin güzel gidiyor; ilk kitabını bitirdiğinde yorum ve yıldız bırakmayı unutma!"
+    notes.push(
+      "Sayfa birikimin güzel; ilk kitabını bitirdiğinde yıldız ve yorum bırakmayı unutma."
     );
   }
 
-  return messages;
+  return notes;
 }
 
 function downloadCsv(filename, rows) {
@@ -338,7 +463,7 @@ export default function App() {
   const [studentFilter, setStudentFilter] = useState("all");
   const [sharingFilter, setSharingFilter] = useState("all");
 
-  // Öğrenci okuma formu
+  // Öğrenci okuma formu + çoklu aile bireyi okuma listesi
   const [readingForm, setReadingForm] = useState({
     id: null,
     bookTitle: "",
@@ -348,6 +473,10 @@ export default function App() {
     date: getTodayStr(),
     companionType: COMPANION_OPTIONS[0],
     companionNote: "",
+    familyMemberRead: false,
+    familyEntries: [
+      { relation: "", bookTitle: "", pagesRead: "", note: "" },
+    ],
     rating: 5,
     comment: "",
   });
@@ -364,7 +493,6 @@ export default function App() {
     setTimeout(() => setToast(null), 3500);
   };
 
-  // İlk açılışta varsayılan admin oluştur (varsa dokunmaz) ve koleksiyonları canlı dinle
   useEffect(() => {
     let unsubSchools = () => {};
     let unsubUsers = () => {};
@@ -441,7 +569,6 @@ export default function App() {
     }
   }, [currentUser]);
 
-  // Giriş işlemi + giriş sayacı
   const handleLogin = async (e) => {
     e.preventDefault();
     setLoginError("");
@@ -541,7 +668,6 @@ export default function App() {
     setRestoreConfirm(null);
   };
 
-  // Parola değiştirme
   const handlePasswordChange = async (e) => {
     e.preventDefault();
     setPwdError("");
@@ -575,7 +701,6 @@ export default function App() {
     }
   };
 
-  // Admin: Okul + Okul Müdürü kaydet/güncelle
   const handleSaveSchool = async (e) => {
     e.preventDefault();
     if (
@@ -679,7 +804,6 @@ export default function App() {
     });
   };
 
-  // Okul Yöneticisi: Öğretmen ekle/düzenle
   const handleSaveTeacher = async (e) => {
     e.preventDefault();
     if (!currentUser?.schoolId) return;
@@ -742,7 +866,6 @@ export default function App() {
     }
   };
 
-  // Öğretmen: Öğrenci ekle/düzenle
   const handleSaveStudent = async (e) => {
     e.preventDefault();
     if (!currentUser?.schoolId) return;
@@ -806,13 +929,14 @@ export default function App() {
     }
   };
 
-  // Öğrenci okuma kayıtları ve kümülatif hesaplamalar
   const myReadings = useMemo(() => {
     if (!currentUser || currentUser.role !== "student") return [];
     return readings
       .filter((r) => r.studentId === currentUser.id)
       .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
   }, [readings, currentUser]);
+
+  const myScore = useMemo(() => calculateScoreBreakdown(myReadings), [myReadings]);
 
   const activeBookInfo = useMemo(() => {
     if (myReadings.length === 0) return null;
@@ -874,8 +998,43 @@ export default function App() {
       date: getTodayStr(),
       companionType: COMPANION_OPTIONS[0],
       companionNote: "",
+      familyMemberRead: false,
+      familyEntries: [
+        { relation: "", bookTitle: "", pagesRead: "", note: "" },
+      ],
       rating: 5,
       comment: "",
+    });
+  };
+
+  const handleFamilyEntryChange = (index, field, value) => {
+    setReadingForm((prev) => {
+      const next = [...prev.familyEntries];
+      next[index] = { ...next[index], [field]: value };
+      return { ...prev, familyEntries: next };
+    });
+  };
+
+  const handleAddFamilyEntryRow = () => {
+    setReadingForm((prev) => ({
+      ...prev,
+      familyEntries: [
+        ...prev.familyEntries,
+        { relation: "", bookTitle: "", pagesRead: "", note: "" },
+      ],
+    }));
+  };
+
+  const handleRemoveFamilyEntryRow = (index) => {
+    setReadingForm((prev) => {
+      const next = prev.familyEntries.filter((_, i) => i !== index);
+      return {
+        ...prev,
+        familyEntries:
+          next.length > 0
+            ? next
+            : [{ relation: "", bookTitle: "", pagesRead: "", note: "" }],
+      };
     });
   };
 
@@ -924,6 +1083,21 @@ export default function App() {
       const cumulativePages = prevPagesForBook + pagesReadToday;
       const isCompleted = cumulativePages >= totalPages;
 
+      const cleanedFamilyEntries = readingForm.familyMemberRead
+        ? readingForm.familyEntries
+            .map((f) => ({
+              relation: (f.relation || "").trim() || "Aile Yakını",
+              bookTitle: (f.bookTitle || "").trim(),
+              pagesRead: Number(f.pagesRead) || 0,
+              note: (f.note || "").trim(),
+            }))
+            .filter(
+              (f) => f.bookTitle || f.pagesRead > 0 || f.note || f.relation
+            )
+        : [];
+
+      const firstFamily = cleanedFamilyEntries[0] || null;
+
       const payload = {
         studentId: currentUser.id,
         studentName: currentUser.fullName,
@@ -939,6 +1113,14 @@ export default function App() {
         date: readingForm.date || getTodayStr(),
         companionType: readingForm.companionType || COMPANION_OPTIONS[0],
         companionNote: readingForm.companionNote.trim(),
+        familyMemberRead:
+          Boolean(readingForm.familyMemberRead) &&
+          cleanedFamilyEntries.length > 0,
+        familyEntries: cleanedFamilyEntries,
+        familyMemberRelation: firstFamily ? firstFamily.relation : "",
+        familyBookTitle: firstFamily ? firstFamily.bookTitle : "",
+        familyPagesRead: firstFamily ? firstFamily.pagesRead : 0,
+        familyNote: firstFamily ? firstFamily.note : "",
         rating: isCompleted ? Number(readingForm.rating) || 5 : null,
         comment: isCompleted ? readingForm.comment.trim() : "",
       };
@@ -964,7 +1146,6 @@ export default function App() {
     }
   };
 
-  // Silme onayı yürütme
   const executeDelete = async () => {
     if (!deleteConfirm) return;
     const { type, item } = deleteConfirm;
@@ -1004,7 +1185,6 @@ export default function App() {
     }
   };
 
-  // YEDEKLEME (Role bazlı kapsam)
   const handleExportBackup = () => {
     if (!currentUser) return;
     const stamp = getTodayStr();
@@ -1070,7 +1250,6 @@ export default function App() {
     }
   };
 
-  // YEDEK DOSYASINI OKU & ONAYA SUN
   const handleSelectBackupFile = (e) => {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -1084,20 +1263,13 @@ export default function App() {
           showToast("Geçersiz yedek dosyası.", "error");
           return;
         }
-        const bSchools = Array.isArray(parsed.schools) ? parsed.schools : [];
-        const bUsers = Array.isArray(parsed.users) ? parsed.users : [];
-        const bReadings = Array.isArray(parsed.readings)
-          ? parsed.readings
-          : [];
-        const bLogs = Array.isArray(parsed.loginLogs) ? parsed.loginLogs : [];
-
         setRestoreConfirm({
           fileName: file.name,
           exportedAt: parsed.exportedAt || "-",
-          schools: bSchools,
-          users: bUsers,
-          readings: bReadings,
-          loginLogs: bLogs,
+          schools: Array.isArray(parsed.schools) ? parsed.schools : [],
+          users: Array.isArray(parsed.users) ? parsed.users : [],
+          readings: Array.isArray(parsed.readings) ? parsed.readings : [],
+          loginLogs: Array.isArray(parsed.loginLogs) ? parsed.loginLogs : [],
         });
       } catch {
         showToast("JSON dosyası okunamadı.", "error");
@@ -1106,7 +1278,6 @@ export default function App() {
     reader.readAsText(file, "utf-8");
   };
 
-  // GERİ YÜKLEME YÜRÜT (Mevcut veriyi silmeden ID bazlı upsert yapar)
   const executeRestoreBackup = async () => {
     if (!restoreConfirm || !currentUser) return;
     setRestoreBusy(true);
@@ -1223,7 +1394,6 @@ export default function App() {
     return loginLogs.filter((l) => new Date(l.loggedAt) >= cutoff);
   }, [loginLogs, reportPeriod]);
 
-  // GİRİŞ EKRANI
   if (!currentUser) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 flex items-center justify-center p-4">
@@ -1318,10 +1488,17 @@ export default function App() {
   const teacherReadingsFiltered = readings
     .filter((r) => myStudents.some((s) => s.id === r.studentId))
     .filter((r) => {
+      const famList = getFamilyEntriesFromReading(r);
       if (sharingFilter === "shared")
-        return r.companionType && r.companionType !== COMPANION_OPTIONS[0];
+        return (
+          famList.length > 0 ||
+          (r.companionType && r.companionType !== COMPANION_OPTIONS[0])
+        );
       if (sharingFilter === "noted")
-        return Boolean((r.companionNote || "").trim());
+        return Boolean(
+          (r.companionNote || "").trim() ||
+            famList.some((f) => (f.note || "").trim())
+        );
       return true;
     })
     .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
@@ -1365,6 +1542,13 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2">
+            {currentUser.role === "student" && (
+              <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold">
+                <Trophy className="w-3.5 h-3.5 text-amber-600" />
+                <span>Puan: {myScore.totalScore}</span>
+              </div>
+            )}
+
             <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-xs text-slate-600">
               <Clock className="w-3.5 h-3.5 text-indigo-600" />
               <span>
@@ -1421,6 +1605,18 @@ export default function App() {
             <span>Raporlar & Giriş Analizi</span>
           </button>
 
+          <button
+            onClick={() => setActiveTab("scoring")}
+            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+              activeTab === "scoring"
+                ? "border-indigo-600 text-indigo-600"
+                : "border-transparent text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <Info className="w-4 h-4" />
+            <span>Puanlama Mantığı</span>
+          </button>
+
           {currentUser.role !== "student" && (
             <button
               onClick={() => setActiveTab("backup")}
@@ -1438,6 +1634,9 @@ export default function App() {
       </header>
 
       <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
+        {/* ================= PUANLAMA MANTIĞI BİLGİ SAYFASI (TÜM ROLLER) ================= */}
+        {activeTab === "scoring" && <ScoringGuideSection />}
+
         {/* ================= ADMIN PANELİ ================= */}
         {currentUser.role === "admin" && activeTab === "dashboard" && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -2062,7 +2261,7 @@ export default function App() {
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                   <h2 className="font-bold text-base">
-                    Sınıf Öğrencileri — Giriş Sayıları & Okuma Durumu
+                    Sınıf Öğrencileri — Puan, Giriş & Okuma Durumu
                   </h2>
                   <div className="flex gap-1.5">
                     {[
@@ -2090,9 +2289,9 @@ export default function App() {
                     <thead className="text-xs uppercase bg-slate-50 text-slate-600">
                       <tr>
                         <th className="px-3 py-2.5 rounded-l-xl">Öğrenci</th>
-                        <th className="px-3 py-2.5">Giriş Sayısı</th>
+                        <th className="px-3 py-2.5">Toplam Puan</th>
                         <th className="px-3 py-2.5">Okunan Sayfa</th>
-                        <th className="px-3 py-2.5">Son Giriş</th>
+                        <th className="px-3 py-2.5">Giriş</th>
                         <th className="px-3 py-2.5 rounded-r-xl text-right">
                           İşlem
                         </th>
@@ -2104,11 +2303,13 @@ export default function App() {
                           const stReadings = readings.filter(
                             (r) => r.studentId === st.id
                           );
-                          const totalRead = stReadings.reduce(
-                            (s, r) => s + (Number(r.pagesReadToday) || 0),
-                            0
-                          );
-                          return { ...st, totalRead, readCount: stReadings.length };
+                          const scoreInfo = calculateScoreBreakdown(stReadings);
+                          return {
+                            ...st,
+                            totalRead: scoreInfo.childPages,
+                            readCount: stReadings.length,
+                            scoreInfo,
+                          };
                         })
                         .filter((st) => {
                           if (studentFilter === "active") return st.totalRead >= 50;
@@ -2125,18 +2326,27 @@ export default function App() {
                               </div>
                             </td>
                             <td className="px-3 py-3">
-                              <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 font-bold text-xs">
-                                {st.loginCount || 0} giriş
-                              </span>
+                              <div className="font-bold text-indigo-700">
+                                {st.scoreInfo.totalScore} puan
+                              </div>
+                              <div className="text-[11px] text-slate-500">
+                                Çocuk: {st.scoreInfo.childScore} • Aile: +
+                                {st.scoreInfo.familyScore}
+                              </div>
                             </td>
                             <td className="px-3 py-3 font-bold text-emerald-700">
                               {st.totalRead} sayfa{" "}
                               <span className="text-xs font-normal text-slate-500">
-                                ({st.readCount} kayıt)
+                                ({st.scoreInfo.streak}g seri)
                               </span>
                             </td>
                             <td className="px-3 py-3 text-xs text-slate-600">
-                              {formatDateTime(st.lastLoginAt)}
+                              <div>
+                                <strong>{st.loginCount || 0}</strong> kez
+                              </div>
+                              <div className="text-[11px] text-slate-400">
+                                {formatDateTime(st.lastLoginAt)}
+                              </div>
                             </td>
                             <td className="px-3 py-3 text-right">
                               <div className="inline-flex gap-1">
@@ -2175,12 +2385,12 @@ export default function App() {
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
                   <h3 className="font-bold text-base">
-                    Öğrenci Okuma Kayıtları, Okuma Paylaşımı & Yorumlar
+                    Öğrenci Okuma Kayıtları, Aile Katılımı & Yorumlar
                   </h3>
                   <div className="flex gap-1.5">
                     {[
                       { id: "all", label: "Tümü" },
-                      { id: "shared", label: "Paylaşımlı" },
+                      { id: "shared", label: "Paylaşımlı / Aile" },
                       { id: "noted", label: "Notlu" },
                     ].map((sf) => (
                       <button
@@ -2199,55 +2409,75 @@ export default function App() {
                 </div>
 
                 <div className="space-y-2.5">
-                  {teacherReadingsFiltered.slice(0, 15).map((r) => (
-                    <div
-                      key={r.id}
-                      className="p-3 rounded-xl border border-slate-100 bg-slate-50/60 flex items-start justify-between gap-3"
-                    >
-                      <div>
-                        <div className="text-sm font-semibold">
-                          {r.studentName}{" "}
-                          <span className="text-slate-400 font-normal">•</span>{" "}
-                          <span className="text-indigo-700">{r.bookTitle}</span>{" "}
-                          <span className="text-xs text-slate-500">
-                            ({r.author})
-                          </span>
-                        </div>
-                        <div className="text-xs text-slate-600 mt-0.5">
-                          Tarih:{" "}
-                          <strong>
-                            {r.date || formatDateOnly(r.createdAt)}
-                          </strong>{" "}
-                          • Bugün okunan:{" "}
-                          <strong>{r.pagesReadToday} sayfa</strong> / Toplam:{" "}
-                          {r.totalPages} sayfa
-                          {r.companionType &&
-                          r.companionType !== COMPANION_OPTIONS[0]
-                            ? ` • ${r.companionType}`
-                            : ""}
-                        </div>
-                        {r.companionNote && (
-                          <p className="text-xs text-indigo-800 mt-1 bg-indigo-50/70 px-2.5 py-1.5 rounded-lg">
-                            Paylaşım notu: {r.companionNote}
-                          </p>
-                        )}
-                        {r.comment && (
-                          <p className="text-xs italic text-slate-700 mt-1.5 bg-white p-2 rounded-lg border border-slate-200">
-                            “{r.comment}” {r.rating ? `(${r.rating}/5 ★)` : ""}
-                          </p>
-                        )}
-                      </div>
-                      <button
-                        onClick={() =>
-                          setDeleteConfirm({ type: "reading", item: r })
-                        }
-                        title="Kaydı Sil"
-                        className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                  {teacherReadingsFiltered.slice(0, 15).map((r) => {
+                    const famList = getFamilyEntriesFromReading(r);
+                    return (
+                      <div
+                        key={r.id}
+                        className="p-3 rounded-xl border border-slate-100 bg-slate-50/60 flex items-start justify-between gap-3"
                       >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  ))}
+                        <div>
+                          <div className="text-sm font-semibold">
+                            {r.studentName}{" "}
+                            <span className="text-slate-400 font-normal">•</span>{" "}
+                            <span className="text-indigo-700">{r.bookTitle}</span>{" "}
+                            <span className="text-xs text-slate-500">
+                              ({r.author})
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-600 mt-0.5">
+                            Tarih:{" "}
+                            <strong>
+                              {r.date || formatDateOnly(r.createdAt)}
+                            </strong>{" "}
+                            • Bugün okunan:{" "}
+                            <strong>{r.pagesReadToday} sayfa</strong> / Toplam:{" "}
+                            {r.totalPages} sayfa
+                            {r.companionType &&
+                            r.companionType !== COMPANION_OPTIONS[0]
+                              ? ` • ${r.companionType}`
+                              : ""}
+                          </div>
+                          {r.companionNote && (
+                            <p className="text-xs text-indigo-800 mt-1 bg-indigo-50/70 px-2.5 py-1.5 rounded-lg">
+                              Paylaşım notu: {r.companionNote}
+                            </p>
+                          )}
+                          {famList.length > 0 && (
+                            <div className="mt-1.5 space-y-1">
+                              {famList.map((f, fIdx) => (
+                                <div
+                                  key={fIdx}
+                                  className="text-xs text-emerald-900 bg-emerald-50/80 border border-emerald-200/70 px-2.5 py-1.5 rounded-lg"
+                                >
+                                  <strong>
+                                    Evde Okuyan Yakın ({f.relation || "Yakın"}):
+                                  </strong>{" "}
+                                  {f.bookTitle || "Kitap belirtilmedi"}
+                                  {f.pagesRead ? ` • ${f.pagesRead} sayfa` : ""}
+                                  {f.note ? ` — “${f.note}”` : ""}
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                          {r.comment && (
+                            <p className="text-xs italic text-slate-700 mt-1.5 bg-white p-2 rounded-lg border border-slate-200">
+                              “{r.comment}” {r.rating ? `(${r.rating}/5 ★)` : ""}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          onClick={() =>
+                            setDeleteConfirm({ type: "reading", item: r })
+                          }
+                          title="Kaydı Sil"
+                          className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    );
+                  })}
                   {teacherReadingsFiltered.length === 0 && (
                     <p className="text-xs text-slate-400 text-center py-6">
                       Seçili filtreye uygun kayıt bulunamadı.
@@ -2408,12 +2638,13 @@ export default function App() {
                   />
                 </div>
 
-                {/* Kapsayıcı Okuma Arkadaşı / Paylaşım Alanı */}
-                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                {/* Kapsayıcı Okuma Arkadaşı & Çoklu Aile Bireyi Okuma Girişi */}
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
                   <label className="block text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                     <HeartHandshake className="w-4 h-4 text-indigo-600" />
-                    <span>Okuma Paylaşımı (İsteğe Bağlı)</span>
+                    <span>Okuma Paylaşımı & Aile Okuması</span>
                   </label>
+
                   <select
                     value={readingForm.companionType}
                     onChange={(e) =>
@@ -2430,6 +2661,7 @@ export default function App() {
                       </option>
                     ))}
                   </select>
+
                   <input
                     type="text"
                     value={readingForm.companionNote}
@@ -2442,6 +2674,109 @@ export default function App() {
                     placeholder="Evdeki yakınların veya arkadaşınla konuştuğun kısa bir cümle..."
                     className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
                   />
+
+                  <label className="flex items-center gap-2 text-xs text-indigo-900 font-medium pt-1 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={readingForm.familyMemberRead}
+                      onChange={(e) =>
+                        setReadingForm({
+                          ...readingForm,
+                          familyMemberRead: e.target.checked,
+                        })
+                      }
+                    />
+                    <span>Aile bireyleri de kendi kitaplarından okudu</span>
+                  </label>
+
+                  {readingForm.familyMemberRead && (
+                    <div className="space-y-2 pt-1">
+                      {readingForm.familyEntries.map((entry, idx) => (
+                        <div
+                          key={idx}
+                          className="p-2.5 rounded-lg bg-emerald-50/70 border border-emerald-200/80 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="text-[11px] font-semibold text-emerald-900">
+                              Yakın #{idx + 1}
+                            </span>
+                            {readingForm.familyEntries.length > 1 && (
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveFamilyEntryRow(idx)}
+                                className="text-[11px] text-red-600 hover:underline cursor-pointer"
+                              >
+                                Kaldır
+                              </button>
+                            )}
+                          </div>
+
+                          <input
+                            type="text"
+                            value={entry.relation}
+                            onChange={(e) =>
+                              handleFamilyEntryChange(
+                                idx,
+                                "relation",
+                                e.target.value
+                              )
+                            }
+                            placeholder="Yakınlık (örn: Büyükanne, Dayı, Abla, Yakınım)"
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs"
+                          />
+
+                          <div className="grid grid-cols-3 gap-2">
+                            <input
+                              type="text"
+                              value={entry.bookTitle}
+                              onChange={(e) =>
+                                handleFamilyEntryChange(
+                                  idx,
+                                  "bookTitle",
+                                  e.target.value
+                                )
+                              }
+                              placeholder="Okuduğu kitap"
+                              className="col-span-2 px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs"
+                            />
+                            <input
+                              type="number"
+                              min="0"
+                              value={entry.pagesRead}
+                              onChange={(e) =>
+                                handleFamilyEntryChange(
+                                  idx,
+                                  "pagesRead",
+                                  e.target.value
+                                )
+                              }
+                              placeholder="Sayfa"
+                              className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs"
+                            />
+                          </div>
+
+                          <input
+                            type="text"
+                            value={entry.note}
+                            onChange={(e) =>
+                              handleFamilyEntryChange(idx, "note", e.target.value)
+                            }
+                            placeholder="Kısa paylaşım notu..."
+                            className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs"
+                          />
+                        </div>
+                      ))}
+
+                      <button
+                        type="button"
+                        onClick={handleAddFamilyEntryRow}
+                        className="w-full py-1.5 px-2.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-800 text-xs font-medium flex items-center justify-center gap-1 cursor-pointer"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>Başka Aile Bireyi Okuması Ekle</span>
+                      </button>
+                    </div>
+                  )}
                 </div>
 
                 {willCompleteBook && (
@@ -2504,72 +2839,114 @@ export default function App() {
             <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
               <h2 className="font-bold text-base mb-4">Okuma Geçmişim</h2>
               <div className="space-y-3">
-                {myReadings.map((r) => (
-                  <div
-                    key={r.id}
-                    className="p-3.5 rounded-xl border border-slate-100 bg-slate-50/70 flex items-start justify-between gap-3"
-                  >
-                    <div>
-                      <div className="font-semibold text-sm text-slate-900">
-                        {r.bookTitle}{" "}
-                        <span className="text-xs font-normal text-slate-500">
-                          — {r.author}
-                        </span>
-                      </div>
-                      <div className="text-xs text-slate-600 mt-0.5">
-                        Tarih:{" "}
-                        <strong>{r.date || formatDateOnly(r.createdAt)}</strong>{" "}
-                        • Bugün okunan:{" "}
-                        <strong className="text-indigo-700">
-                          {r.pagesReadToday} sayfa
-                        </strong>{" "}
-                        / {r.totalPages} sayfa
-                      </div>
-                      {r.companionType &&
-                        r.companionType !== COMPANION_OPTIONS[0] && (
-                          <div className="text-[11px] text-indigo-700 mt-1">
-                            Paylaşım: <strong>{r.companionType}</strong>
-                            {r.companionNote ? ` — “${r.companionNote}”` : ""}
+                {myReadings.map((r) => {
+                  const famList = getFamilyEntriesFromReading(r);
+                  return (
+                    <div
+                      key={r.id}
+                      className="p-3.5 rounded-xl border border-slate-100 bg-slate-50/70 flex items-start justify-between gap-3"
+                    >
+                      <div>
+                        <div className="font-semibold text-sm text-slate-900">
+                          {r.bookTitle}{" "}
+                          <span className="text-xs font-normal text-slate-500">
+                            — {r.author}
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-600 mt-0.5">
+                          Tarih:{" "}
+                          <strong>
+                            {r.date || formatDateOnly(r.createdAt)}
+                          </strong>{" "}
+                          • Bugün okunan:{" "}
+                          <strong className="text-indigo-700">
+                            {r.pagesReadToday} sayfa
+                          </strong>{" "}
+                          / {r.totalPages} sayfa
+                        </div>
+                        {r.companionType &&
+                          r.companionType !== COMPANION_OPTIONS[0] && (
+                            <div className="text-[11px] text-indigo-700 mt-1">
+                              Paylaşım: <strong>{r.companionType}</strong>
+                              {r.companionNote
+                                ? ` — “${r.companionNote}”`
+                                : ""}
+                            </div>
+                          )}
+                        {famList.length > 0 && (
+                          <div className="mt-1.5 space-y-1">
+                            {famList.map((f, fIdx) => (
+                              <div
+                                key={fIdx}
+                                className="text-[11px] text-emerald-800 bg-emerald-50 border border-emerald-200/70 px-2.5 py-1.5 rounded-lg"
+                              >
+                                <strong>{f.relation || "Yakın"}</strong>
+                                {f.bookTitle ? ` • “${f.bookTitle}”` : ""}
+                                {f.pagesRead ? ` (${f.pagesRead} sayfa)` : ""}
+                                {f.note ? ` — “${f.note}”` : ""}
+                              </div>
+                            ))}
                           </div>
                         )}
-                      {r.comment && (
-                        <p className="text-xs text-slate-700 mt-1.5 bg-white p-2 rounded-lg border border-slate-200">
-                          “{r.comment}” {r.rating ? `(${r.rating}/5 ★)` : ""}
-                        </p>
-                      )}
+                        {r.comment && (
+                          <p className="text-xs text-slate-700 mt-1.5 bg-white p-2 rounded-lg border border-slate-200">
+                            “{r.comment}” {r.rating ? `(${r.rating}/5 ★)` : ""}
+                          </p>
+                        )}
+                      </div>
+                      <div className="flex gap-1">
+                        <button
+                          onClick={() => {
+                            const existingFam = getFamilyEntriesFromReading(r);
+                            setReadingForm({
+                              id: r.id,
+                              bookTitle: r.bookTitle || "",
+                              author: r.author || "",
+                              totalPages: String(r.totalPages || ""),
+                              pagesReadToday: String(r.pagesReadToday || ""),
+                              date: r.date || getTodayStr(),
+                              companionType:
+                                r.companionType || COMPANION_OPTIONS[0],
+                              companionNote: r.companionNote || "",
+                              familyMemberRead: existingFam.length > 0,
+                              familyEntries:
+                                existingFam.length > 0
+                                  ? existingFam.map((f) => ({
+                                      relation: f.relation || "",
+                                      bookTitle: f.bookTitle || "",
+                                      pagesRead: f.pagesRead
+                                        ? String(f.pagesRead)
+                                        : "",
+                                      note: f.note || "",
+                                    }))
+                                  : [
+                                      {
+                                        relation: "",
+                                        bookTitle: "",
+                                        pagesRead: "",
+                                        note: "",
+                                      },
+                                    ],
+                              rating: r.rating || 5,
+                              comment: r.comment || "",
+                            });
+                          }}
+                          className="p-1.5 rounded-lg text-slate-500 hover:bg-indigo-50 hover:text-indigo-600 cursor-pointer"
+                        >
+                          <Pencil className="w-4 h-4" />
+                        </button>
+                        <button
+                          onClick={() =>
+                            setDeleteConfirm({ type: "reading", item: r })
+                          }
+                          className="p-1.5 rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
                     </div>
-                    <div className="flex gap-1">
-                      <button
-                        onClick={() =>
-                          setReadingForm({
-                            id: r.id,
-                            bookTitle: r.bookTitle || "",
-                            author: r.author || "",
-                            totalPages: String(r.totalPages || ""),
-                            pagesReadToday: String(r.pagesReadToday || ""),
-                            date: r.date || getTodayStr(),
-                            companionType:
-                              r.companionType || COMPANION_OPTIONS[0],
-                            companionNote: r.companionNote || "",
-                            rating: r.rating || 5,
-                            comment: r.comment || "",
-                          })
-                        }
-                        className="p-1.5 rounded-lg text-slate-500 hover:bg-indigo-50 hover:text-indigo-600 cursor-pointer"
-                      >
-                        <Pencil className="w-4 h-4" />
-                      </button>
-                      <button
-                        onClick={() =>
-                          setDeleteConfirm({ type: "reading", item: r })
-                        }
-                        className="p-1.5 rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600 cursor-pointer"
-                      >
-                        <Trash2 className="w-4 h-4" />
-                      </button>
-                    </div>
-                  </div>
-                ))}
+                  );
+                })}
                 {myReadings.length === 0 && (
                   <p className="text-sm text-slate-400 text-center py-8">
                     Henüz okuma kaydı girmedin. Sol taraftan ilk okumayı
@@ -2810,6 +3187,89 @@ export default function App() {
   );
 }
 
+function ScoringGuideSection() {
+  return (
+    <div className="space-y-6">
+      <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm">
+        <div className="flex items-center gap-2.5 mb-2">
+          <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+            <Info className="w-5 h-5" />
+          </div>
+          <div>
+            <h2 className="text-lg font-bold text-slate-900">
+              OKU-YORUM Puanlama Mantığı
+            </h2>
+            <p className="text-xs text-slate-500">
+              Çocuğun kendi emeğini ana belirleyici tutan, aile katılımını ise
+              destekleyici bonus olarak ekleyen adil puanlama kuralları
+            </p>
+          </div>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+          <h3 className="font-bold text-base text-indigo-900 flex items-center gap-2">
+            <Trophy className="w-5 h-5 text-indigo-600" />
+            <span>1. Çocuk Okuma Puanı (Ana Belirleyici)</span>
+          </h3>
+          <ul className="space-y-2 text-sm text-slate-700 list-disc pl-5">
+            <li>
+              <strong>Okunan Sayfa:</strong> Her 1 okunan sayfa ={" "}
+              <strong>1 puan</strong>.
+            </li>
+            <li>
+              <strong>Her Gün Okuma (Günlük Aktivite):</strong> Okuma yapılan her
+              farklı gün için <strong>+10 puan</strong> (aynı gün birden fazla
+              kayıt girilse bile günlük bonus günde 1 kez verilir).
+            </li>
+            <li>
+              <strong>Kitap Tamamlama:</strong> Bitirilen her kitap için{" "}
+              <strong>+30 puan</strong>.
+            </li>
+            <li>
+              <strong>Devamlılık (Seri) Bonusu:</strong> Ardışık günlerde okuma
+              sürdükçe <strong>3 gün = +15 puan</strong>,{" "}
+              <strong>7 gün = +40 puan</strong>,{" "}
+              <strong>14 gün ve üzeri = +50 puan</strong> (sonraki her 7 günde
+              +50 puan eklenir).
+            </li>
+          </ul>
+        </div>
+
+        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+          <h3 className="font-bold text-base text-emerald-900 flex items-center gap-2">
+            <HeartHandshake className="w-5 h-5 text-emerald-600" />
+            <span>2. Aile Katkı Puanı (Destekleyici Katman)</span>
+          </h3>
+          <ul className="space-y-2 text-sm text-slate-700 list-disc pl-5">
+            <li>
+              <strong>Aile Sayfa Katkısı:</strong> Aile bireylerinin okuduğu her{" "}
+              <strong>4 sayfa = 1 puan</strong>.
+            </li>
+            <li>
+              <strong>Katılan Kişi Bonusu:</strong> Okumaya katılan her farklı
+              aile yakını için <strong>+10 puan</strong> (en fazla{" "}
+              <strong>3 kişi / +30 puan</strong> ile sınırlandırılır).
+            </li>
+            <li>
+              <strong>Aile Katkı Tavanı (%30 Kuralı):</strong> Aile katkı
+              puanı, çocuğun kendi okumasından kazandığı puanın{" "}
+              <strong>%30'unu</strong> geçemez. Böylece çocuğun kendi emeği her
+              zaman belirleyici kalır.
+            </li>
+            <li>
+              <strong>Eksik Hissettirmeyen Yapı:</strong> Aile katılımı yalnızca
+              destekleyici artı puandır; aile kaydı olmayan öğrencilerde hiçbir
+              şekilde eksiltme yapmaz.
+            </li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 function ReportSection({
   currentUser,
   schools,
@@ -2824,18 +3284,19 @@ function ReportSection({
     0
   );
 
-  // ================= ÖĞRENCİ RAPORU & GÜDÜLEYİCİ DÖNÜTLER =================
+  // ================= ÖĞRENCİ RAPORU, PUAN KARTI & SERİ NOTLARI =================
   if (currentUser.role === "student") {
     const mine = readings.filter((r) => r.studentId === currentUser.id);
-    const myPages = mine.reduce(
-      (s, r) => s + (Number(r.pagesReadToday) || 0),
-      0
-    );
-    const streak = calculateStreak(mine);
+    const score = calculateScoreBreakdown(mine);
+    const myPages = score.childPages;
+    const streak = score.streak;
     const bestStreak = calculateBestStreak(mine);
     const todayStr = getTodayStr();
     const readToday = mine.some(
       (r) => (r.date || formatDateOnly(r.createdAt)) === todayStr
+    );
+    const familyShares = mine.filter(
+      (r) => getFamilyEntriesFromReading(r).length > 0
     );
 
     const bookMap = {};
@@ -2877,14 +3338,17 @@ function ReportSection({
         u.branch === currentUser.branch
     );
     const ranked = classmates
-      .map((c) => ({
-        id: c.id,
-        fullName: c.fullName,
-        pages: readings
-          .filter((r) => r.studentId === c.id)
-          .reduce((s, r) => s + (Number(r.pagesReadToday) || 0), 0),
-      }))
-      .sort((a, b) => b.pages - a.pages);
+      .map((c) => {
+        const cReadings = readings.filter((r) => r.studentId === c.id);
+        const cScore = calculateScoreBreakdown(cReadings);
+        return {
+          id: c.id,
+          fullName: c.fullName,
+          pages: cScore.childPages,
+          totalScore: cScore.totalScore,
+        };
+      })
+      .sort((a, b) => b.totalScore - a.totalScore);
 
     const myRankIdx = ranked.findIndex((r) => r.id === currentUser.id);
     const myRank = myRankIdx >= 0 ? myRankIdx + 1 : null;
@@ -2910,10 +3374,11 @@ function ReportSection({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold">
-              Kişisel Okuma Karnem & Güdülenme Panosu
+              Kişisel Okuma Karnem, Puan Dağılımı & Seri Notları
             </h2>
             <p className="text-xs text-slate-500">
-              Serin, rozetlerin, kitap ilerlemelerin ve sana özel geri bildirimler
+              Çocuk puanın, aile katkı puanın, serin, rozetlerin ve sana özel
+              kısa notlar
             </p>
           </div>
           <div className="flex items-center gap-2 print:hidden">
@@ -2937,31 +3402,57 @@ function ReportSection({
         </div>
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <StatCard label="Okunan Sayfa" value={myPages} icon={BookOpen} />
+          <StatCard label="Toplam Puan" value={score.totalScore} icon={Trophy} />
           <StatCard
-            label="Biten Kitap"
-            value={completedBooks.length}
-            icon={Award}
+            label="Çocuk Puanı"
+            value={score.childScore}
+            icon={BookOpen}
+          />
+          <StatCard
+            label="Aile Katkı Puanı"
+            value={`+${score.familyScore}`}
+            icon={HeartHandshake}
           />
           <StatCard
             label="Güncel Seri / Rekor"
             value={`${streak}g / ${bestStreak}g`}
             icon={Flame}
           />
-          <StatCard
-            label="Sınıf Sıram / Rozet"
-            value={`${myRank || "-"}/${ranked.length || "-"} • ${earnedCount}/${
-              badges.length
-            }`}
-            icon={ShieldCheck}
-          />
+        </div>
+
+        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-xs text-slate-600 flex flex-wrap gap-x-6 gap-y-1.5">
+          <span>
+            Sayfa: <strong>{score.childPages}</strong>
+          </span>
+          <span>
+            Günlük Seri Bonusu: <strong>+{score.dailyBonus}</strong> (
+            {score.uniqueDaysCount} gün)
+          </span>
+          <span>
+            Kitap Bitirme: <strong>+{score.completionBonus}</strong>
+          </span>
+          <span>
+            Seri Bonusu: <strong>+{score.streakBonus}</strong> ({streak} gün)
+          </span>
+          <span>
+            Aile Okuması: <strong>{score.familyPages} sayfa</strong> /{" "}
+            <strong>{score.familyMemberCount} yakın</strong> (Tavan:{" "}
+            {score.familyCap} puan)
+          </span>
+          <span>
+            Sınıf Sırası:{" "}
+            <strong>
+              {myRank || "-"} / {ranked.length || "-"}
+            </strong>{" "}
+            • Aile Kaydı: <strong>{familyShares.length}</strong>
+          </span>
         </div>
 
         <div className="bg-gradient-to-r from-indigo-50 via-white to-amber-50 p-5 rounded-2xl border border-indigo-100 shadow-sm">
           <div className="flex items-center justify-between mb-3">
             <h3 className="font-bold text-sm text-indigo-950 flex items-center gap-2">
-              <Flame className="w-4 h-4 text-amber-500" />
-              <span>Sana Özel Okuma Dönütleri</span>
+              <Sparkles className="w-4 h-4 text-amber-500" />
+              <span>Sana Özel Kısa Notlar (Seri & İlerleme)</span>
             </h3>
             <span
               className={`text-xs px-2.5 py-0.5 rounded-full font-medium ${
@@ -3094,12 +3585,7 @@ function ReportSection({
     const school = schools.find((s) => s.id === u.schoolId);
     const periodLogins = loginLogs.filter((l) => l.userId === u.id).length;
     const userReadings = readings.filter((r) => r.studentId === u.id);
-    const readPages = userReadings.reduce(
-      (s, r) => s + (Number(r.pagesReadToday) || 0),
-      0
-    );
-    const streak = calculateStreak(userReadings);
-    const completedCount = userReadings.filter((r) => r.isCompleted).length;
+    const score = calculateScoreBreakdown(userReadings);
 
     return {
       AdSoyad: u.fullName,
@@ -3109,9 +3595,13 @@ function ReportSection({
       Sube: u.branch || "-",
       ToplamGiris: u.loginCount || 0,
       DonemGiris: periodLogins,
-      OkunanSayfa: readPages,
-      SeriGun: streak,
-      BitenKitap: completedCount,
+      OkunanSayfa: score.childPages,
+      AileSayfa: score.familyPages,
+      CocukPuani: score.childScore,
+      AilePuani: score.familyScore,
+      ToplamPuan: score.totalScore,
+      SeriGun: score.streak,
+      BitenKitap: score.completedBooksCount,
       SonGiris: formatDateTime(u.lastLoginAt),
     };
   });
@@ -3125,10 +3615,11 @@ function ReportSection({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold">
-            Sistem Giriş Sayıları, Seriler & Okuma Raporu
+            Puanlar, Sistem Giriş Sayıları, Seriler & Okuma Raporu
           </h2>
           <p className="text-xs text-slate-500">
-            Giriş sayıları, okuma serileri, biten kitaplar ve sayfa toplamları
+            Çocuk puanı, aile katkısı, toplam puan, giriş sayıları ve okuma
+            serileri
           </p>
         </div>
 
@@ -3190,9 +3681,9 @@ function ReportSection({
                 <th className="px-3 py-2.5">Okul</th>
               )}
               <th className="px-3 py-2.5">Şube</th>
+              <th className="px-3 py-2.5">Puan (Çocuk / Aile)</th>
               <th className="px-3 py-2.5">Kaç Kez Girdi?</th>
-              <th className="px-3 py-2.5">Seri</th>
-              <th className="px-3 py-2.5">Okunan Sayfa</th>
+              <th className="px-3 py-2.5">Seri / Sayfa</th>
               <th className="px-3 py-2.5 rounded-r-xl">Son Giriş</th>
             </tr>
           </thead>
@@ -3209,15 +3700,26 @@ function ReportSection({
                 )}
                 <td className="px-3 py-3 text-xs">{r.Sube}</td>
                 <td className="px-3 py-3">
+                  <div className="font-bold text-indigo-700">
+                    {r.ToplamPuan} puan
+                  </div>
+                  <div className="text-[11px] text-slate-500">
+                    {r.CocukPuani} + {r.AilePuani} aile
+                  </div>
+                </td>
+                <td className="px-3 py-3">
                   <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 font-bold text-xs">
                     {r.ToplamGiris} kez
                   </span>
                 </td>
-                <td className="px-3 py-3 text-xs font-semibold text-amber-700">
-                  {r.SeriGun} gün
-                </td>
-                <td className="px-3 py-3 font-bold text-emerald-700">
-                  {r.OkunanSayfa}
+                <td className="px-3 py-3 text-xs">
+                  <span className="font-semibold text-amber-700">
+                    {r.SeriGun} gün
+                  </span>{" "}
+                  •{" "}
+                  <strong className="text-emerald-700">
+                    {r.OkunanSayfa} syf
+                  </strong>
                 </td>
                 <td className="px-3 py-3 text-xs text-slate-600">
                   {r.SonGiris}
