@@ -2,14 +2,24 @@ import { initializeApp } from "firebase/app";
 import { getFirestore } from "firebase/firestore";
 
 const firebaseConfig = {
-  apiKey: "AIzaSyDoxDl3PHqE1BHB3EY-KY2Tw-QVp-nryxA",
-  authDomain: "oku-yorum-89aba.firebaseapp.com",
-  projectId: "oku-yorum-89aba",
-  storageBucket: "oku-yorum-89aba.firebasestorage.app",
-  messagingSenderId: "53846050661",
-  appId: "1:53846050661:web:2ac4d0fcffc2858113838c",
-  measurementId: "G-5D5ZXWSSZH"
+  apiKey: import.meta.env.VITE_FIREBASE_API_KEY,
+  authDomain: import.meta.env.VITE_FIREBASE_AUTH_DOMAIN,
+  projectId: import.meta.env.VITE_FIREBASE_PROJECT_ID,
+  storageBucket: import.meta.env.VITE_FIREBASE_STORAGE_BUCKET,
+  messagingSenderId: import.meta.env.VITE_FIREBASE_MESSAGING_SENDER_ID,
+  appId: import.meta.env.VITE_FIREBASE_APP_ID,
 };
+
+const missingConfig = Object.entries(firebaseConfig)
+  .filter(([, value]) => !value)
+  .map(([key]) => key);
+
+if (missingConfig.length) {
+  console.warn(
+    "Firebase yapılandırması eksik. .env dosyasındaki VITE_FIREBASE_* değerlerini kontrol edin:",
+    missingConfig.join(", ")
+  );
+}
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app);
