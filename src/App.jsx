@@ -1,0 +1,2397 @@
+import React, { useEffect, useMemo, useState } from "react";
+import {
+  collection,
+  doc,
+  getDocs,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+  onSnapshot,
+  query,
+  where,
+  increment,
+  writeBatch,
+} from "firebase/firestore";
+import { db } from "./firebase";
+import {
+  BookOpen,
+  School,
+  Users,
+  BarChart3,
+  KeyRound,
+  LogOut,
+  Plus,
+  Pencil,
+  Trash2,
+  Search,
+  Download,
+  Printer,
+  Star,
+  Flame,
+  Award,
+  CheckCircle2,
+  Clock,
+  ShieldCheck,
+  UserCheck,
+  GraduationCap,
+  AlertTriangle,
+  X,
+} from "lucide-react";
+
+const COLS = {
+  SCHOOLS: "schools",
+  USERS: "users",
+  READINGS: "readings",
+  LOGIN_LOGS: "login_logs",
+};
+
+const ROLE_LABELS = {
+  admin: "Sistem Yöneticisi (Admin)",
+  school_admin: "Okul Yöneticisi",
+  teacher: "Görevli Öğretmen",
+  student: "Öğrenci",
+};
+
+const ROLE_BADGES = {
+  admin: "bg-purple-100 text-purple-800 border-purple-200",
+  school_admin: "bg-blue-100 text-blue-800 border-blue-200",
+  teacher: "bg-emerald-100 text-emerald-800 border-emerald-200",
+  student: "bg-amber-100 text-amber-800 border-amber-200",
+};
+
+function formatDateTime(iso) {
+  if (!iso) return "Henüz girmedi";
+  try {
+    return new Date(iso).toLocaleString("tr-TR", {
+      day: "2-digit",
+      month: "2-digit",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    });
+  } catch {
+    return iso;
+  }
+}
+
+function formatDateOnly(iso) {
+  if (!iso) return "-";
+  return iso.slice(0, 10);
+}
+
+function getTodayStr() {
+  return new Date().toISOString().slice(0, 10);
+}
+
+function calculateStreak(userReadings) {
+  if (!userReadings || userReadings.length === 0) return 0;
+  const uniqueDates = Array.from(
+    new Set(userReadings.map((r) => formatDateOnly(r.date || r.createdAt)))
+  ).sort((a, b) => (a > b ? -1 : 1));
+
+  if (uniqueDates.length === 0) return 0;
+  let streak = 1;
+  for (let i = 0; i < uniqueDates.length - 1; i++) {
+    const d1 = new Date(uniqueDates[i] + "T00:00:00");
+    const d2 = new Date(uniqueDates[i + 1] + "T00:00:00");
+    const diffDays = Math.round((d1 - d2) / (1000 * 60 * 60 * 24));
+    if (diffDays === 1) {
+      streak += 1;
+    } else {
+      break;
+    }
+  }
+  return streak;
+}
+
+function downloadCsv(filename, rows) {
+  if (!rows || rows.length === 0) return;
+  const headers = Object.keys(rows[0]);
+  const csvContent = [
+    headers.join(";"),
+    ...rows.map((row) =>
+      headers
+        .map((h) => {
+          const val = String(row[h] ?? "").replace(/"/g, '""');
+          return `"${val}"`;
+        })
+        .join(";")
+    ),
+  ].join("\n");
+
+  const blob = new Blob(["\uFEFF" + csvContent], {
+    type: "text/csv;charset=utf-8;",
+  });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
+export default function App() {
+  const [schools, setSchools] = useState([]);
+  const [users, setUsers] = useState([]);
+  const [readings, setReadings] = useState([]);
+  const [loginLogs, setLoginLogs] = useState([]);
+  const [dbReady, setDbReady] = useState(false);
+
+  const [currentUser, setCurrentUser] = useState(null);
+  const [activeTab, setActiveTab] = useState("dashboard");
+
+  // Giriş formu
+  const [loginUsername, setLoginUsername] = useState("");
+  const [loginPassword, setLoginPassword] = useState("");
+  const [loginError, setLoginError] = useState("");
+  const [loginLoading, setLoginLoading] = useState(false);
+
+  // Ortak mesaj
+  const [toast, setToast] = useState(null);
+
+  // Parola değiştirme modalı
+  const [pwdModalOpen, setPwdModalOpen] = useState(false);
+  const [oldPwd, setOldPwd] = useState("");
+  const [newPwd, setNewPwd] = useState("");
+  const [confirmPwd, setConfirmPwd] = useState("");
+  const [pwdError, setPwdError] = useState("");
+
+  // Silme onay modalı
+  const [deleteConfirm, setDeleteConfirm] = useState(null);
+
+  // Admin: Okul + Müdür ekleme/düzenleme
+  const [schoolForm, setSchoolForm] = useState({
+    id: null,
+    name: "",
+    city: "",
+    district: "",
+    isActive: true,
+    principalId: null,
+    principalName: "",
+    principalUsername: "",
+    principalPassword: "123",
+  });
+
+  // Okul Yöneticisi: Öğretmen ekleme/düzenleme
+  const [teacherForm, setTeacherForm] = useState({
+    id: null,
+    fullName: "",
+    username: "",
+    password: "123",
+    branch: "6-A",
+    isActive: true,
+  });
+
+  // Öğretmen: Öğrenci ekleme/düzenleme
+  const [studentForm, setStudentForm] = useState({
+    id: null,
+    fullName: "",
+    username: "",
+    password: "123",
+    branch: "",
+    isActive: true,
+  });
+
+  // Öğretmen filtreleri
+  const [teacherSearch, setTeacherSearch] = useState("");
+  const [studentFilter, setStudentFilter] = useState("all");
+
+  // Öğrenci okuma formu
+  const [readingForm, setReadingForm] = useState({
+    id: null,
+    bookTitle: "",
+    author: "",
+    totalPages: "",
+    pagesReadToday: "",
+    date: getTodayStr(),
+    rating: 5,
+    comment: "",
+  });
+
+  // Rapor filtresi
+  const [reportPeriod, setReportPeriod] = useState("all"); // all | month | week
+
+  const showToast = (message, type = "success") => {
+    setToast({ message, type });
+    setTimeout(() => setToast(null), 3500);
+  };
+
+  // İlk açılışta varsayılan admin oluştur ve koleksiyonları canlı dinle
+  useEffect(() => {
+    let unsubSchools = () => {};
+    let unsubUsers = () => {};
+    let unsubReadings = () => {};
+    let unsubLogs = () => {};
+
+    async function init() {
+      try {
+        const qAdmin = query(
+          collection(db, COLS.USERS),
+          where("username", "==", "admin")
+        );
+        const snap = await getDocs(qAdmin);
+        if (snap.empty) {
+          await addDoc(collection(db, COLS.USERS), {
+            fullName: "Sistem Yöneticisi",
+            username: "admin",
+            password: "123",
+            role: "admin",
+            schoolId: null,
+            branch: "",
+            isActive: true,
+            loginCount: 0,
+            lastLoginAt: null,
+            mustChangePassword: false,
+            createdAt: new Date().toISOString(),
+          });
+        }
+      } catch (err) {
+        console.error("Admin kontrol hatası:", err);
+      }
+
+      unsubSchools = onSnapshot(collection(db, COLS.SCHOOLS), (snap) => {
+        setSchools(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      });
+
+      unsubUsers = onSnapshot(collection(db, COLS.USERS), (snap) => {
+        const list = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+        setUsers(list);
+        setCurrentUser((prev) => {
+          if (!prev) return null;
+          const updated = list.find((u) => u.id === prev.id);
+          return updated ? { ...prev, ...updated } : prev;
+        });
+      });
+
+      unsubReadings = onSnapshot(collection(db, COLS.READINGS), (snap) => {
+        setReadings(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      });
+
+      unsubLogs = onSnapshot(collection(db, COLS.LOGIN_LOGS), (snap) => {
+        setLoginLogs(snap.docs.map((d) => ({ id: d.id, ...d.data() })));
+      });
+
+      setDbReady(true);
+    }
+
+    init();
+
+    return () => {
+      unsubSchools();
+      unsubUsers();
+      unsubReadings();
+      unsubLogs();
+    };
+  }, []);
+
+  // Öğretmen seçilince varsayılan şubeyi doldur
+  useEffect(() => {
+    if (currentUser?.role === "teacher" && !studentForm.id) {
+      setStudentForm((prev) => ({
+        ...prev,
+        branch: prev.branch || currentUser.branch || "6-A",
+      }));
+    }
+  }, [currentUser]);
+
+  // Giriş işlemi + giriş sayacı
+  const handleLogin = async (e) => {
+    e.preventDefault();
+    setLoginError("");
+    setLoginLoading(true);
+
+    try {
+      const cleanUser = loginUsername.trim().toLowerCase();
+      const found = users.find(
+        (u) =>
+          (u.username || "").toLowerCase() === cleanUser &&
+          u.password === loginPassword
+      );
+
+      if (!found) {
+        setLoginError("Kullanıcı adı veya parola hatalı.");
+        setLoginLoading(false);
+        return;
+      }
+
+      if (found.isActive === false) {
+        setLoginError("Bu hesap pasif durumdadır. Yöneticinizle görüşün.");
+        setLoginLoading(false);
+        return;
+      }
+
+      const nowIso = new Date().toISOString();
+      await updateDoc(doc(db, COLS.USERS, found.id), {
+        loginCount: increment(1),
+        lastLoginAt: nowIso,
+      });
+
+      await addDoc(collection(db, COLS.LOGIN_LOGS), {
+        userId: found.id,
+        username: found.username,
+        fullName: found.fullName,
+        role: found.role,
+        schoolId: found.schoolId || null,
+        branch: found.branch || "",
+        loggedAt: nowIso,
+      });
+
+      const loggedUser = {
+        ...found,
+        loginCount: (found.loginCount || 0) + 1,
+        lastLoginAt: nowIso,
+      };
+
+      setCurrentUser(loggedUser);
+      setActiveTab("dashboard");
+      setLoginUsername("");
+      setLoginPassword("");
+
+      if (found.mustChangePassword) {
+        setOldPwd(found.password);
+        setNewPwd("");
+        setConfirmPwd("");
+        setPwdError("");
+        setPwdModalOpen(true);
+      } else {
+        showToast(`Hoş geldiniz, ${found.fullName}!`);
+      }
+    } catch (err) {
+      setLoginError("Giriş sırasında bir hata oluştu: " + err.message);
+    } finally {
+      setLoginLoading(false);
+    }
+  };
+
+  const handleLogout = () => {
+    setCurrentUser(null);
+    setPwdModalOpen(false);
+    setDeleteConfirm(null);
+  };
+
+  // Parola değiştirme
+  const handlePasswordChange = async (e) => {
+    e.preventDefault();
+    setPwdError("");
+    if (!currentUser) return;
+
+    if (!currentUser.mustChangePassword && oldPwd !== currentUser.password) {
+      setPwdError("Mevcut parolanız hatalı.");
+      return;
+    }
+    if (newPwd.trim().length < 3) {
+      setPwdError("Yeni parola en az 3 karakter olmalıdır.");
+      return;
+    }
+    if (newPwd !== confirmPwd) {
+      setPwdError("Yeni parolalar eşleşmiyor.");
+      return;
+    }
+
+    try {
+      await updateDoc(doc(db, COLS.USERS, currentUser.id), {
+        password: newPwd.trim(),
+        mustChangePassword: false,
+      });
+      setPwdModalOpen(false);
+      setOldPwd("");
+      setNewPwd("");
+      setConfirmPwd("");
+      showToast("Parolanız başarıyla güncellendi.");
+    } catch (err) {
+      setPwdError("Parola güncellenemedi: " + err.message);
+    }
+  };
+
+  // Admin: Okul + Okul Müdürü kaydet/güncelle
+  const handleSaveSchool = async (e) => {
+    e.preventDefault();
+    if (!schoolForm.name.trim() || !schoolForm.principalName.trim() || !schoolForm.principalUsername.trim()) {
+      showToast("Okul adı, müdür adı ve kullanıcı adı zorunludur.", "error");
+      return;
+    }
+
+    try {
+      const cleanPrincipalUser = schoolForm.principalUsername.trim().toLowerCase();
+      const duplicateUser = users.find(
+        (u) =>
+          (u.username || "").toLowerCase() === cleanPrincipalUser &&
+          u.id !== schoolForm.principalId
+      );
+      if (duplicateUser) {
+        showToast("Bu kullanıcı adı zaten kullanımda.", "error");
+        return;
+      }
+
+      if (schoolForm.id) {
+        await updateDoc(doc(db, COLS.SCHOOLS, schoolForm.id), {
+          name: schoolForm.name.trim(),
+          city: schoolForm.city.trim(),
+          district: schoolForm.district.trim(),
+          isActive: schoolForm.isActive,
+        });
+
+        if (schoolForm.principalId) {
+          const pUpdate = {
+            fullName: schoolForm.principalName.trim(),
+            username: cleanPrincipalUser,
+            isActive: schoolForm.isActive,
+          };
+          if (schoolForm.principalPassword?.trim()) {
+            pUpdate.password = schoolForm.principalPassword.trim();
+          }
+          await updateDoc(doc(db, COLS.USERS, schoolForm.principalId), pUpdate);
+        }
+        showToast("Okul ve müdür bilgileri güncellendi.");
+      } else {
+        const schoolRef = await addDoc(collection(db, COLS.SCHOOLS), {
+          name: schoolForm.name.trim(),
+          city: schoolForm.city.trim(),
+          district: schoolForm.district.trim(),
+          isActive: schoolForm.isActive,
+          createdAt: new Date().toISOString(),
+        });
+
+        await addDoc(collection(db, COLS.USERS), {
+          fullName: schoolForm.principalName.trim(),
+          username: cleanPrincipalUser,
+          password: (schoolForm.principalPassword || "123").trim(),
+          role: "school_admin",
+          schoolId: schoolRef.id,
+          branch: "",
+          isActive: schoolForm.isActive,
+          loginCount: 0,
+          lastLoginAt: null,
+          mustChangePassword: true,
+          createdAt: new Date().toISOString(),
+        });
+        showToast("Yeni okul ve okul yöneticisi hesabı eklendi.");
+      }
+
+      setSchoolForm({
+        id: null,
+        name: "",
+        city: "",
+        district: "",
+        isActive: true,
+        principalId: null,
+        principalName: "",
+        principalUsername: "",
+        principalPassword: "123",
+      });
+    } catch (err) {
+      showToast("Kayıt hatası: " + err.message, "error");
+    }
+  };
+
+  const startEditSchool = (school) => {
+    const principal = users.find(
+      (u) => u.schoolId === school.id && u.role === "school_admin"
+    );
+    setSchoolForm({
+      id: school.id,
+      name: school.name || "",
+      city: school.city || "",
+      district: school.district || "",
+      isActive: school.isActive !== false,
+      principalId: principal ? principal.id : null,
+      principalName: principal ? principal.fullName : "",
+      principalUsername: principal ? principal.username : "",
+      principalPassword: "",
+    });
+  };
+
+  // Okul Yöneticisi: Öğretmen ekle/düzenle
+  const handleSaveTeacher = async (e) => {
+    e.preventDefault();
+    if (!currentUser?.schoolId) return;
+    if (!teacherForm.fullName.trim() || !teacherForm.username.trim()) {
+      showToast("Öğretmen adı ve kullanıcı adı zorunludur.", "error");
+      return;
+    }
+
+    const cleanUsername = teacherForm.username.trim().toLowerCase();
+    const exists = users.find(
+      (u) =>
+        (u.username || "").toLowerCase() === cleanUsername &&
+        u.id !== teacherForm.id
+    );
+    if (exists) {
+      showToast("Bu kullanıcı adı başka bir kullanıcıda kayıtlı.", "error");
+      return;
+    }
+
+    try {
+      if (teacherForm.id) {
+        const payload = {
+          fullName: teacherForm.fullName.trim(),
+          username: cleanUsername,
+          branch: teacherForm.branch.trim() || "6-A",
+          isActive: teacherForm.isActive,
+        };
+        if (teacherForm.password?.trim()) {
+          payload.password = teacherForm.password.trim();
+        }
+        await updateDoc(doc(db, COLS.USERS, teacherForm.id), payload);
+        showToast("Öğretmen bilgileri güncellendi.");
+      } else {
+        await addDoc(collection(db, COLS.USERS), {
+          fullName: teacherForm.fullName.trim(),
+          username: cleanUsername,
+          password: (teacherForm.password || "123").trim(),
+          role: "teacher",
+          schoolId: currentUser.schoolId,
+          branch: teacherForm.branch.trim() || "6-A",
+          isActive: teacherForm.isActive,
+          loginCount: 0,
+          lastLoginAt: null,
+          mustChangePassword: true,
+          createdAt: new Date().toISOString(),
+        });
+        showToast("Görevli öğretmen eklendi.");
+      }
+
+      setTeacherForm({
+        id: null,
+        fullName: "",
+        username: "",
+        password: "123",
+        branch: "6-A",
+        isActive: true,
+      });
+    } catch (err) {
+      showToast("Öğretmen kaydedilemedi: " + err.message, "error");
+    }
+  };
+
+  // Öğretmen: Öğrenci ekle/düzenle
+  const handleSaveStudent = async (e) => {
+    e.preventDefault();
+    if (!currentUser?.schoolId) return;
+    if (!studentForm.fullName.trim() || !studentForm.username.trim()) {
+      showToast("Öğrenci adı ve kullanıcı adı zorunludur.", "error");
+      return;
+    }
+
+    const cleanUsername = studentForm.username.trim().toLowerCase();
+    const exists = users.find(
+      (u) =>
+        (u.username || "").toLowerCase() === cleanUsername &&
+        u.id !== studentForm.id
+    );
+    if (exists) {
+      showToast("Bu kullanıcı adı zaten kullanılıyor.", "error");
+      return;
+    }
+
+    try {
+      if (studentForm.id) {
+        const payload = {
+          fullName: studentForm.fullName.trim(),
+          username: cleanUsername,
+          branch: studentForm.branch.trim() || currentUser.branch || "6-A",
+          isActive: studentForm.isActive,
+        };
+        if (studentForm.password?.trim()) {
+          payload.password = studentForm.password.trim();
+        }
+        await updateDoc(doc(db, COLS.USERS, studentForm.id), payload);
+        showToast("Öğrenci bilgileri güncellendi.");
+      } else {
+        await addDoc(collection(db, COLS.USERS), {
+          fullName: studentForm.fullName.trim(),
+          username: cleanUsername,
+          password: (studentForm.password || "123").trim(),
+          role: "student",
+          schoolId: currentUser.schoolId,
+          teacherId: currentUser.id,
+          branch: studentForm.branch.trim() || currentUser.branch || "6-A",
+          isActive: studentForm.isActive,
+          loginCount: 0,
+          lastLoginAt: null,
+          mustChangePassword: true,
+          createdAt: new Date().toISOString(),
+        });
+        showToast("Öğrenci sınıfa eklendi.");
+      }
+
+      setStudentForm({
+        id: null,
+        fullName: "",
+        username: "",
+        password: "123",
+        branch: currentUser.branch || "6-A",
+        isActive: true,
+      });
+    } catch (err) {
+      showToast("Öğrenci kaydedilemedi: " + err.message, "error");
+    }
+  };
+
+  // Öğrenci: Okuma kaydı ekle/düzenle
+  const myReadings = useMemo(() => {
+    if (!currentUser || currentUser.role !== "student") return [];
+    return readings
+      .filter((r) => r.studentId === currentUser.id)
+      .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
+  }, [readings, currentUser]);
+
+  // Aktif kitap özeti
+  const activeBookInfo = useMemo(() => {
+    if (myReadings.length === 0) return null;
+    const byBook = {};
+    for (const r of myReadings) {
+      const key = `${(r.bookTitle || "").trim().toLowerCase()}__${(r.author || "")
+        .trim()
+        .toLowerCase()}`;
+      if (!byBook[key]) {
+        byBook[key] = {
+          bookTitle: r.bookTitle,
+          author: r.author,
+          totalPages: Number(r.totalPages) || 0,
+          readSoFar: 0,
+          lastDate: r.date || formatDateOnly(r.createdAt),
+        };
+      }
+      byBook[key].readSoFar += Number(r.pagesReadToday) || 0;
+      if (Number(r.totalPages) > byBook[key].totalPages) {
+        byBook[key].totalPages = Number(r.totalPages);
+      }
+    }
+    const unfinished = Object.values(byBook).find(
+      (b) => b.totalPages > 0 && b.readSoFar < b.totalPages
+    );
+    return unfinished || null;
+  }, [myReadings]);
+
+  const handleSaveReading = async (e) => {
+    e.preventDefault();
+    if (!currentUser || currentUser.role !== "student") return;
+
+    const totalPages = Number(readingForm.totalPages);
+    const pagesReadToday = Number(readingForm.pagesReadToday);
+
+    if (!readingForm.bookTitle.trim() || !readingForm.author.trim()) {
+      showToast("Kitap adı ve yazar adı zorunludur.", "error");
+      return;
+    }
+    if (!totalPages || totalPages <= 0 || !pagesReadToday || pagesReadToday <= 0) {
+      showToast("Sayfa sayıları 0'dan büyük olmalıdır.", "error");
+      return;
+    }
+
+    try {
+      const prevPagesForBook = readings
+        .filter(
+          (r) =>
+            r.studentId === currentUser.id &&
+            r.id !== readingForm.id &&
+            (r.bookTitle || "").trim().toLowerCase() ===
+              readingForm.bookTitle.trim().toLowerCase()
+        )
+        .reduce((sum, r) => sum + (Number(r.pagesReadToday) || 0), 0);
+
+      const cumulativePages = prevPagesForBook + pagesReadToday;
+      const isCompleted = cumulativePages >= totalPages;
+
+      const payload = {
+        studentId: currentUser.id,
+        studentName: currentUser.fullName,
+        schoolId: currentUser.schoolId,
+        teacherId: currentUser.teacherId || null,
+        branch: currentUser.branch || "",
+        bookTitle: readingForm.bookTitle.trim(),
+        author: readingForm.author.trim(),
+        totalPages,
+        pagesReadToday,
+        cumulativePages,
+        isCompleted,
+        date: readingForm.date || getTodayStr(),
+        rating: isCompleted ? Number(readingForm.rating) || 5 : null,
+        comment: isCompleted ? readingForm.comment.trim() : "",
+      };
+
+      if (readingForm.id) {
+        await updateDoc(doc(db, COLS.READINGS, readingForm.id), payload);
+        showToast("Okuma kaydı güncellendi.");
+      } else {
+        await addDoc(collection(db, COLS.READINGS), {
+          ...payload,
+          createdAt: new Date().toISOString(),
+        });
+        showToast(
+          isCompleted
+            ? "Tebrikler! Kitabı tamamladınız ve yorumunuz kaydedildi."
+            : `${pagesReadToday} sayfa okuma kaydınız eklendi!`
+        );
+      }
+
+      setReadingForm({
+        id: null,
+        bookTitle: "",
+        author: "",
+        totalPages: "",
+        pagesReadToday: "",
+        date: getTodayStr(),
+        rating: 5,
+        comment: "",
+      });
+    } catch (err) {
+      showToast("Okuma kaydı eklenemedi: " + err.message, "error");
+    }
+  };
+
+  // Silme onayı yürütme
+  const executeDelete = async () => {
+    if (!deleteConfirm) return;
+    const { type, item } = deleteConfirm;
+
+    try {
+      if (type === "school") {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, COLS.SCHOOLS, item.id));
+        users
+          .filter((u) => u.schoolId === item.id)
+          .forEach((u) => batch.delete(doc(db, COLS.USERS, u.id)));
+        readings
+          .filter((r) => r.schoolId === item.id)
+          .forEach((r) => batch.delete(doc(db, COLS.READINGS, r.id)));
+        await batch.commit();
+        showToast("Okul ve bağlı tüm kayıtlar silindi.");
+      } else if (type === "user") {
+        const batch = writeBatch(db);
+        batch.delete(doc(db, COLS.USERS, item.id));
+        if (item.role === "student") {
+          readings
+            .filter((r) => r.studentId === item.id)
+            .forEach((r) => batch.delete(doc(db, COLS.READINGS, r.id)));
+        }
+        await batch.commit();
+        showToast("Kullanıcı kaydı silindi.");
+      } else if (type === "reading") {
+        await deleteDoc(doc(db, COLS.READINGS, item.id));
+        showToast("Okuma kaydı silindi.");
+      }
+    } catch (err) {
+      showToast("Silme işlemi başarısız: " + err.message, "error");
+    } finally {
+      setDeleteConfirm(null);
+    }
+  };
+
+  // Dönem filtrelenmiş okuma kayıtları ve giriş logları
+  const filteredReadings = useMemo(() => {
+    if (reportPeriod === "all") return readings;
+    const now = new Date();
+    const cutoff = new Date();
+    if (reportPeriod === "week") cutoff.setDate(now.getDate() - 7);
+    if (reportPeriod === "month") cutoff.setDate(now.getDate() - 30);
+
+    return readings.filter((r) => {
+      const d = new Date(r.date ? r.date + "T12:00:00" : r.createdAt);
+      return d >= cutoff;
+    });
+  }, [readings, reportPeriod]);
+
+  const filteredLogs = useMemo(() => {
+    if (reportPeriod === "all") return loginLogs;
+    const now = new Date();
+    const cutoff = new Date();
+    if (reportPeriod === "week") cutoff.setDate(now.getDate() - 7);
+    if (reportPeriod === "month") cutoff.setDate(now.getDate() - 30);
+
+    return loginLogs.filter((l) => new Date(l.loggedAt) >= cutoff);
+  }, [loginLogs, reportPeriod]);
+
+  // GİRİŞ EKRANI
+  if (!currentUser) {
+    return (
+      <div className="min-h-screen bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 flex items-center justify-center p-4">
+        <div className="w-full max-w-md bg-white rounded-2xl shadow-2xl border border-slate-100 overflow-hidden">
+          <div className="bg-indigo-600 px-6 py-7 text-white text-center">
+            <div className="w-14 h-14 rounded-2xl bg-white/15 flex items-center justify-center mx-auto mb-3">
+              <BookOpen className="w-8 h-8 text-white" />
+            </div>
+            <h1 className="text-2xl font-bold tracking-tight">OKU-YORUM</h1>
+            <p className="text-indigo-100 text-sm mt-1">
+              Okuma Takip, Değerlendirme ve Raporlama Platformu
+            </p>
+          </div>
+
+          <form onSubmit={handleLogin} className="p-6 space-y-4">
+            {loginError && (
+              <div className="p-3 rounded-xl bg-red-50 border border-red-200 text-red-700 text-sm flex items-center gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0" />
+                <span>{loginError}</span>
+              </div>
+            )}
+
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">
+                Kullanıcı Adı
+              </label>
+              <input
+                type="text"
+                value={loginUsername}
+                onChange={(e) => setLoginUsername(e.target.value)}
+                placeholder="örn: admin veya ogretmen1"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none text-sm"
+                required
+              />
+            </div>
+
+            <div>
+              <label className="block text-sm font-medium text-slate-700 mb-1">
+                Parola
+              </label>
+              <input
+                type="password"
+                value={loginPassword}
+                onChange={(e) => setLoginPassword(e.target.value)}
+                placeholder="••••••••"
+                className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none text-sm"
+                required
+              />
+            </div>
+
+            <button
+              type="submit"
+              disabled={loginLoading || !dbReady}
+              className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 text-white font-semibold text-sm transition cursor-pointer"
+            >
+              {loginLoading ? "Giriş yapılıyor..." : "Sisteme Giriş Yap"}
+            </button>
+
+            <div className="pt-3 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between">
+              <span>İlk Yönetici: <strong>admin</strong> / <strong>123</strong></span>
+              <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">
+                <span className="w-2 h-2 rounded-full bg-emerald-500" />
+                {dbReady ? "Firestore Bağlı" : "Bağlanıyor..."}
+              </span>
+            </div>
+          </form>
+        </div>
+      </div>
+    );
+  }
+
+  // Rol bazlı veriler
+  const currentSchool = schools.find((s) => s.id === currentUser.schoolId);
+  const schoolTeachers = users.filter(
+    (u) => u.role === "teacher" && u.schoolId === currentUser.schoolId
+  );
+  const schoolStudents = users.filter(
+    (u) => u.role === "student" && u.schoolId === currentUser.schoolId
+  );
+  const myStudents = users.filter(
+    (u) =>
+      u.role === "student" &&
+      u.schoolId === currentUser.schoolId &&
+      (!u.teacherId ||
+        u.teacherId === currentUser.id ||
+        u.branch === currentUser.branch)
+  );
+
+  return (
+    <div className="min-h-screen bg-slate-50 text-slate-900">
+      {/* Bildirim Toast */}
+      {toast && (
+        <div
+          className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-lg text-white text-sm font-medium flex items-center gap-2 ${
+            toast.type === "error" ? "bg-red-600" : "bg-emerald-600"
+          }`}
+        >
+          <CheckCircle2 className="w-4 h-4" />
+          <span>{toast.message}</span>
+        </div>
+      )}
+
+      {/* Üst Menü */}
+      <header className="bg-white border-b border-slate-200 sticky top-0 z-30 print:hidden">
+        <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <div className="w-10 h-10 rounded-xl bg-indigo-600 text-white flex items-center justify-center">
+              <BookOpen className="w-5 h-5" />
+            </div>
+            <div>
+              <div className="flex items-center gap-2">
+                <span className="font-bold text-lg tracking-tight">OKU-YORUM</span>
+                <span
+                  className={`text-xs px-2.5 py-0.5 rounded-full border font-medium ${
+                    ROLE_BADGES[currentUser.role] || ""
+                  }`}
+                >
+                  {ROLE_LABELS[currentUser.role]}
+                </span>
+              </div>
+              <p className="text-xs text-slate-500">
+                {currentUser.fullName}
+                {currentSchool ? ` • ${currentSchool.name}` : ""}
+                {currentUser.branch ? ` • ${currentUser.branch}` : ""}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2">
+            <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-xs text-slate-600">
+              <Clock className="w-3.5 h-3.5 text-indigo-600" />
+              <span>Giriş: <strong>{currentUser.loginCount || 1}</strong></span>
+            </div>
+
+            <button
+              onClick={() => {
+                setOldPwd("");
+                setNewPwd("");
+                setConfirmPwd("");
+                setPwdError("");
+                setPwdModalOpen(true);
+              }}
+              className="px-3 py-2 rounded-xl border border-slate-200 hover:bg-slate-50 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+            >
+              <KeyRound className="w-4 h-4 text-indigo-600" />
+              <span className="hidden md:inline">Parola Değiştir</span>
+            </button>
+
+            <button
+              onClick={handleLogout}
+              className="px-3 py-2 rounded-xl bg-red-50 hover:bg-red-100 text-red-700 text-xs font-medium flex items-center gap-1.5 cursor-pointer"
+            >
+              <LogOut className="w-4 h-4" />
+              <span className="hidden sm:inline">Çıkış</span>
+            </button>
+          </div>
+        </div>
+
+        {/* Sekme Çubuğu */}
+        <div className="max-w-7xl mx-auto px-4 flex gap-2 border-t border-slate-100">
+          <button
+            onClick={() => setActiveTab("dashboard")}
+            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition flex items-center gap-2 cursor-pointer ${
+              activeTab === "dashboard"
+                ? "border-indigo-600 text-indigo-600"
+                : "border-transparent text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <Users className="w-4 h-4" />
+            <span>Yönetim & Takip</span>
+          </button>
+
+          <button
+            onClick={() => setActiveTab("reports")}
+            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition flex items-center gap-2 cursor-pointer ${
+              activeTab === "reports"
+                ? "border-indigo-600 text-indigo-600"
+                : "border-transparent text-slate-600 hover:text-slate-900"
+            }`}
+          >
+            <BarChart3 className="w-4 h-4" />
+            <span>Raporlar & Giriş Analizi</span>
+          </button>
+        </div>
+      </header>
+
+      {/* Ana İçerik */}
+      <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
+        {/* ================= ADMIN PANELİ ================= */}
+        {currentUser.role === "admin" && activeTab === "dashboard" && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* Okul + Müdür Formu */}
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm h-fit">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="font-bold text-base flex items-center gap-2">
+                  <School className="w-5 h-5 text-indigo-600" />
+                  <span>{schoolForm.id ? "Okul & Müdür Düzenle" : "Yeni Okul Ekle"}</span>
+                </h2>
+                {schoolForm.id && (
+                  <button
+                    onClick={() =>
+                      setSchoolForm({
+                        id: null,
+                        name: "",
+                        city: "",
+                        district: "",
+                        isActive: true,
+                        principalId: null,
+                        principalName: "",
+                        principalUsername: "",
+                        principalPassword: "123",
+                      })
+                    }
+                    className="text-xs text-slate-500 hover:text-slate-800 cursor-pointer"
+                  >
+                    İptal
+                  </button>
+                )}
+              </div>
+
+              <form onSubmit={handleSaveSchool} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Okul Adı *
+                  </label>
+                  <input
+                    type="text"
+                    value={schoolForm.name}
+                    onChange={(e) =>
+                      setSchoolForm({ ...schoolForm, name: e.target.value })
+                    }
+                    placeholder="örn: Atatürk Ortaokulu"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    required
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      İl
+                    </label>
+                    <input
+                      type="text"
+                      value={schoolForm.city}
+                      onChange={(e) =>
+                        setSchoolForm({ ...schoolForm, city: e.target.value })
+                      }
+                      placeholder="Kastamonu"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      İlçe
+                    </label>
+                    <input
+                      type="text"
+                      value={schoolForm.district}
+                      onChange={(e) =>
+                        setSchoolForm({ ...schoolForm, district: e.target.value })
+                      }
+                      placeholder="Tosya"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <div className="pt-2 border-t border-slate-100">
+                  <p className="text-xs font-semibold text-indigo-700 mb-2">
+                    Okul Yöneticisi (Müdür) Hesabı
+                  </p>
+                  <div className="space-y-2.5">
+                    <input
+                      type="text"
+                      value={schoolForm.principalName}
+                      onChange={(e) =>
+                        setSchoolForm({
+                          ...schoolForm,
+                          principalName: e.target.value,
+                        })
+                      }
+                      placeholder="Okul Yöneticisi Ad Soyad *"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                      required
+                    />
+                    <input
+                      type="text"
+                      value={schoolForm.principalUsername}
+                      onChange={(e) =>
+                        setSchoolForm({
+                          ...schoolForm,
+                          principalUsername: e.target.value,
+                        })
+                      }
+                      placeholder="Müdür Kullanıcı Adı *"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                      required
+                    />
+                    <input
+                      type="text"
+                      value={schoolForm.principalPassword}
+                      onChange={(e) =>
+                        setSchoolForm({
+                          ...schoolForm,
+                          principalPassword: e.target.value,
+                        })
+                      }
+                      placeholder={
+                        schoolForm.id
+                          ? "Yeni parola (boşsa değişmez)"
+                          : "İlk Parola (örn: 123)"
+                      }
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-700 pt-1">
+                  <input
+                    type="checkbox"
+                    checked={schoolForm.isActive}
+                    onChange={(e) =>
+                      setSchoolForm({ ...schoolForm, isActive: e.target.checked })
+                    }
+                  />
+                  <span>Okul ve müdür hesabı aktif</span>
+                </label>
+
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{schoolForm.id ? "Değişiklikleri Kaydet" : "Okul Ekle"}</span>
+                </button>
+              </form>
+            </div>
+
+            {/* Okullar ve Giriş Sayıları */}
+            <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <h2 className="font-bold text-base mb-4">
+                Kayıtlı Okullar, Müdürler ve Sistem Giriş Sayıları
+              </h2>
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="text-xs uppercase bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2.5 rounded-l-xl">Okul</th>
+                      <th className="px-3 py-2.5">Müdür & Giriş</th>
+                      <th className="px-3 py-2.5">Öğretmen / Öğrenci</th>
+                      <th className="px-3 py-2.5">Okunan Sayfa</th>
+                      <th className="px-3 py-2.5 rounded-r-xl text-right">İşlem</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {schools.map((school) => {
+                      const principal = users.find(
+                        (u) => u.schoolId === school.id && u.role === "school_admin"
+                      );
+                      const tCount = users.filter(
+                        (u) => u.schoolId === school.id && u.role === "teacher"
+                      ).length;
+                      const sCount = users.filter(
+                        (u) => u.schoolId === school.id && u.role === "student"
+                      ).length;
+                      const pageSum = readings
+                        .filter((r) => r.schoolId === school.id)
+                        .reduce((acc, r) => acc + (Number(r.pagesReadToday) || 0), 0);
+
+                      return (
+                        <tr key={school.id} className="hover:bg-slate-50/70">
+                          <td className="px-3 py-3">
+                            <div className="font-semibold text-slate-900 flex items-center gap-1.5">
+                              <span>{school.name}</span>
+                              {school.isActive === false && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-700">
+                                  Pasif
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-slate-500">
+                              {[school.district, school.city].filter(Boolean).join(" / ") ||
+                                "-"}
+                            </div>
+                          </td>
+                          <td className="px-3 py-3">
+                            {principal ? (
+                              <div>
+                                <div className="font-medium text-slate-800">
+                                  {principal.fullName}{" "}
+                                  <span className="text-xs text-slate-400">
+                                    (@{principal.username})
+                                  </span>
+                                </div>
+                                <div className="text-xs text-indigo-700 font-medium">
+                                  {principal.loginCount || 0} kez girdi • Son:{" "}
+                                  {formatDateTime(principal.lastLoginAt)}
+                                </div>
+                              </div>
+                            ) : (
+                              <span className="text-xs text-slate-400">Müdür yok</span>
+                            )}
+                          </td>
+                          <td className="px-3 py-3 text-xs">
+                            <div>Öğretmen: <strong>{tCount}</strong></div>
+                            <div>Öğrenci: <strong>{sCount}</strong></div>
+                          </td>
+                          <td className="px-3 py-3 font-bold text-indigo-600">
+                            {pageSum.toLocaleString("tr-TR")}
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            <div className="inline-flex gap-1">
+                              <button
+                                onClick={() => startEditSchool(school)}
+                                title="Düzenle"
+                                className="p-2 rounded-lg text-slate-600 hover:bg-indigo-50 hover:text-indigo-600 cursor-pointer"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                onClick={() =>
+                                  setDeleteConfirm({ type: "school", item: school })
+                                }
+                                title="Sil"
+                                className="p-2 rounded-lg text-slate-600 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                    {schools.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={5}
+                          className="px-3 py-8 text-center text-slate-400 text-sm"
+                        >
+                          Henüz okul eklenmemiş. Sol panelden ilk okulu ekleyebilirsin.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= OKUL YÖNETİCİSİ PANELİ ================= */}
+        {currentUser.role === "school_admin" && activeTab === "dashboard" && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm h-fit">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="font-bold text-base flex items-center gap-2">
+                  <UserCheck className="w-5 h-5 text-emerald-600" />
+                  <span>{teacherForm.id ? "Öğretmen Düzenle" : "Görevli Öğretmen Ekle"}</span>
+                </h2>
+                {teacherForm.id && (
+                  <button
+                    onClick={() =>
+                      setTeacherForm({
+                        id: null,
+                        fullName: "",
+                        username: "",
+                        password: "123",
+                        branch: "6-A",
+                        isActive: true,
+                      })
+                    }
+                    className="text-xs text-slate-500 cursor-pointer"
+                  >
+                    İptal
+                  </button>
+                )}
+              </div>
+
+              <form onSubmit={handleSaveTeacher} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Öğretmen Ad Soyad *
+                  </label>
+                  <input
+                    type="text"
+                    value={teacherForm.fullName}
+                    onChange={(e) =>
+                      setTeacherForm({ ...teacherForm, fullName: e.target.value })
+                    }
+                    placeholder="örn: Ayşe Demir"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Kullanıcı Adı *
+                  </label>
+                  <input
+                    type="text"
+                    value={teacherForm.username}
+                    onChange={(e) =>
+                      setTeacherForm({ ...teacherForm, username: e.target.value })
+                    }
+                    placeholder="örn: ayse.demir"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    required
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Sınıf / Şube
+                    </label>
+                    <input
+                      type="text"
+                      value={teacherForm.branch}
+                      onChange={(e) =>
+                        setTeacherForm({ ...teacherForm, branch: e.target.value })
+                      }
+                      placeholder="6-A"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {teacherForm.id ? "Yeni Parola" : "İlk Parola"}
+                    </label>
+                    <input
+                      type="text"
+                      value={teacherForm.password}
+                      onChange={(e) =>
+                        setTeacherForm({ ...teacherForm, password: e.target.value })
+                      }
+                      placeholder={teacherForm.id ? "Boşsa değişmez" : "123"}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={teacherForm.isActive}
+                    onChange={(e) =>
+                      setTeacherForm({ ...teacherForm, isActive: e.target.checked })
+                    }
+                  />
+                  <span>Öğretmen hesabı aktif</span>
+                </label>
+
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-sm font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{teacherForm.id ? "Güncelle" : "Öğretmen Ekle"}</span>
+                </button>
+              </form>
+            </div>
+
+            <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+                <h2 className="font-bold text-base">
+                  Okul Öğretmenleri & Sisteme Giriş Sayıları
+                </h2>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+                  <input
+                    type="text"
+                    value={teacherSearch}
+                    onChange={(e) => setTeacherSearch(e.target.value)}
+                    placeholder="Öğretmen ara..."
+                    className="pl-9 pr-3 py-1.5 rounded-xl border border-slate-300 text-xs"
+                  />
+                </div>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm text-left">
+                  <thead className="text-xs uppercase bg-slate-50 text-slate-600">
+                    <tr>
+                      <th className="px-3 py-2.5 rounded-l-xl">Öğretmen</th>
+                      <th className="px-3 py-2.5">Şube</th>
+                      <th className="px-3 py-2.5">Giriş Sayısı</th>
+                      <th className="px-3 py-2.5">Son Giriş</th>
+                      <th className="px-3 py-2.5 rounded-r-xl text-right">İşlem</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {schoolTeachers
+                      .filter((t) =>
+                        (t.fullName + " " + t.username)
+                          .toLowerCase()
+                          .includes(teacherSearch.toLowerCase())
+                      )
+                      .map((t) => (
+                        <tr key={t.id} className="hover:bg-slate-50/70">
+                          <td className="px-3 py-3">
+                            <div className="font-semibold flex items-center gap-1.5">
+                              <span>{t.fullName}</span>
+                              {t.isActive === false && (
+                                <span className="text-[10px] px-1.5 py-0.5 rounded bg-red-100 text-red-700">
+                                  Pasif
+                                </span>
+                              )}
+                            </div>
+                            <div className="text-xs text-slate-500">@{t.username}</div>
+                          </td>
+                          <td className="px-3 py-3 font-medium">{t.branch || "-"}</td>
+                          <td className="px-3 py-3">
+                            <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 font-bold text-xs">
+                              {t.loginCount || 0} giriş
+                            </span>
+                          </td>
+                          <td className="px-3 py-3 text-xs text-slate-600">
+                            {formatDateTime(t.lastLoginAt)}
+                          </td>
+                          <td className="px-3 py-3 text-right">
+                            <div className="inline-flex gap-1">
+                              <button
+                                onClick={() =>
+                                  setTeacherForm({
+                                    id: t.id,
+                                    fullName: t.fullName || "",
+                                    username: t.username || "",
+                                    password: "",
+                                    branch: t.branch || "6-A",
+                                    isActive: t.isActive !== false,
+                                  })
+                                }
+                                className="p-2 rounded-lg text-slate-600 hover:bg-indigo-50 hover:text-indigo-600 cursor-pointer"
+                              >
+                                <Pencil className="w-4 h-4" />
+                              </button>
+                              <button
+                                onClick={() =>
+                                  setDeleteConfirm({ type: "user", item: t })
+                                }
+                                className="p-2 rounded-lg text-slate-600 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                              >
+                                <Trash2 className="w-4 h-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    {schoolTeachers.length === 0 && (
+                      <tr>
+                        <td
+                          colSpan={5}
+                          className="px-3 py-8 text-center text-slate-400 text-sm"
+                        >
+                          Bu okulda henüz görevli öğretmen yok.
+                        </td>
+                      </tr>
+                    )}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= ÖĞRETMEN PANELİ ================= */}
+        {currentUser.role === "teacher" && activeTab === "dashboard" && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm h-fit">
+              <div className="flex items-center justify-between mb-4">
+                <h2 className="font-bold text-base flex items-center gap-2">
+                  <GraduationCap className="w-5 h-5 text-amber-600" />
+                  <span>{studentForm.id ? "Öğrenci Düzenle" : "Sınıfa Öğrenci Ekle"}</span>
+                </h2>
+                {studentForm.id && (
+                  <button
+                    onClick={() =>
+                      setStudentForm({
+                        id: null,
+                        fullName: "",
+                        username: "",
+                        password: "123",
+                        branch: currentUser.branch || "6-A",
+                        isActive: true,
+                      })
+                    }
+                    className="text-xs text-slate-500 cursor-pointer"
+                  >
+                    İptal
+                  </button>
+                )}
+              </div>
+
+              <form onSubmit={handleSaveStudent} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Öğrenci Ad Soyad *
+                  </label>
+                  <input
+                    type="text"
+                    value={studentForm.fullName}
+                    onChange={(e) =>
+                      setStudentForm({ ...studentForm, fullName: e.target.value })
+                    }
+                    placeholder="örn: Mehmet Kaya"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Kullanıcı Adı / Öğrenci No *
+                  </label>
+                  <input
+                    type="text"
+                    value={studentForm.username}
+                    onChange={(e) =>
+                      setStudentForm({ ...studentForm, username: e.target.value })
+                    }
+                    placeholder="örn: ogr101"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    required
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Şube
+                    </label>
+                    <input
+                      type="text"
+                      value={studentForm.branch}
+                      onChange={(e) =>
+                        setStudentForm({ ...studentForm, branch: e.target.value })
+                      }
+                      placeholder="6-A"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      {studentForm.id ? "Yeni Parola" : "İlk Parola"}
+                    </label>
+                    <input
+                      type="text"
+                      value={studentForm.password}
+                      onChange={(e) =>
+                        setStudentForm({ ...studentForm, password: e.target.value })
+                      }
+                      placeholder={studentForm.id ? "Boşsa değişmez" : "123"}
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    />
+                  </div>
+                </div>
+
+                <label className="flex items-center gap-2 text-xs text-slate-700">
+                  <input
+                    type="checkbox"
+                    checked={studentForm.isActive}
+                    onChange={(e) =>
+                      setStudentForm({ ...studentForm, isActive: e.target.checked })
+                    }
+                  />
+                  <span>Öğrenci hesabı aktif</span>
+                </label>
+
+                <button
+                  type="submit"
+                  className="w-full py-2.5 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-sm font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Plus className="w-4 h-4" />
+                  <span>{studentForm.id ? "Güncelle" : "Öğrenci Ekle"}</span>
+                </button>
+              </form>
+            </div>
+
+            <div className="lg:col-span-2 space-y-6">
+              {/* Öğrenci Giriş & Okuma Tablosu */}
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                  <h2 className="font-bold text-base">
+                    Sınıf Öğrencileri — Giriş Sayıları & Okuma Durumu
+                  </h2>
+                  <div className="flex gap-1.5">
+                    {[
+                      { id: "all", label: "Tümü" },
+                      { id: "active", label: "50+ Sayfa" },
+                      { id: "nologin", label: "Hiç Girmeyen" },
+                    ].map((f) => (
+                      <button
+                        key={f.id}
+                        onClick={() => setStudentFilter(f.id)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                          studentFilter === f.id
+                            ? "bg-indigo-600 text-white"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
+                      >
+                        {f.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="overflow-x-auto">
+                  <table className="w-full text-sm text-left">
+                    <thead className="text-xs uppercase bg-slate-50 text-slate-600">
+                      <tr>
+                        <th className="px-3 py-2.5 rounded-l-xl">Öğrenci</th>
+                        <th className="px-3 py-2.5">Giriş Sayısı</th>
+                        <th className="px-3 py-2.5">Okunan Sayfa</th>
+                        <th className="px-3 py-2.5">Son Giriş</th>
+                        <th className="px-3 py-2.5 rounded-r-xl text-right">İşlem</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-slate-100">
+                      {myStudents
+                        .map((st) => {
+                          const stReadings = readings.filter(
+                            (r) => r.studentId === st.id
+                          );
+                          const totalRead = stReadings.reduce(
+                            (s, r) => s + (Number(r.pagesReadToday) || 0),
+                            0
+                          );
+                          return { ...st, totalRead, readCount: stReadings.length };
+                        })
+                        .filter((st) => {
+                          if (studentFilter === "active") return st.totalRead >= 50;
+                          if (studentFilter === "nologin")
+                            return (st.loginCount || 0) === 0;
+                          return true;
+                        })
+                        .map((st) => (
+                          <tr key={st.id} className="hover:bg-slate-50/70">
+                            <td className="px-3 py-3">
+                              <div className="font-semibold">{st.fullName}</div>
+                              <div className="text-xs text-slate-500">
+                                @{st.username} • {st.branch || "-"}
+                              </div>
+                            </td>
+                            <td className="px-3 py-3">
+                              <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 font-bold text-xs">
+                                {st.loginCount || 0} giriş
+                              </span>
+                            </td>
+                            <td className="px-3 py-3 font-bold text-emerald-700">
+                              {st.totalRead} sayfa{" "}
+                              <span className="text-xs font-normal text-slate-500">
+                                ({st.readCount} kayıt)
+                              </span>
+                            </td>
+                            <td className="px-3 py-3 text-xs text-slate-600">
+                              {formatDateTime(st.lastLoginAt)}
+                            </td>
+                            <td className="px-3 py-3 text-right">
+                              <div className="inline-flex gap-1">
+                                <button
+                                  onClick={() =>
+                                    setStudentForm({
+                                      id: st.id,
+                                      fullName: st.fullName || "",
+                                      username: st.username || "",
+                                      password: "",
+                                      branch: st.branch || currentUser.branch || "6-A",
+                                      isActive: st.isActive !== false,
+                                    })
+                                  }
+                                  className="p-2 rounded-lg text-slate-600 hover:bg-indigo-50 hover:text-indigo-600 cursor-pointer"
+                                >
+                                  <Pencil className="w-4 h-4" />
+                                </button>
+                                <button
+                                  onClick={() =>
+                                    setDeleteConfirm({ type: "user", item: st })
+                                  }
+                                  className="p-2 rounded-lg text-slate-600 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                                >
+                                  <Trash2 className="w-4 h-4" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              {/* Son Okuma & Yorumlar */}
+              <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+                <h3 className="font-bold text-base mb-3">
+                  Öğrenci Okuma Kayıtları & Kitap Yorumları
+                </h3>
+                <div className="space-y-2.5">
+                  {readings
+                    .filter((r) =>
+                      myStudents.some((s) => s.id === r.studentId)
+                    )
+                    .sort((a, b) =>
+                      (b.createdAt || "").localeCompare(a.createdAt || "")
+                    )
+                    .slice(0, 12)
+                    .map((r) => (
+                      <div
+                        key={r.id}
+                        className="p-3 rounded-xl border border-slate-100 bg-slate-50/60 flex items-start justify-between gap-3"
+                      >
+                        <div>
+                          <div className="text-sm font-semibold">
+                            {r.studentName}{" "}
+                            <span className="text-slate-400 font-normal">•</span>{" "}
+                            <span className="text-indigo-700">{r.bookTitle}</span>{" "}
+                            <span className="text-xs text-slate-500">
+                              ({r.author})
+                            </span>
+                          </div>
+                          <div className="text-xs text-slate-600 mt-0.5">
+                            Tarih: <strong>{r.date || formatDateOnly(r.createdAt)}</strong> •
+                            Bugün okunan: <strong>{r.pagesReadToday} sayfa</strong> /
+                            Toplam: {r.totalPages} sayfa
+                          </div>
+                          {r.comment && (
+                            <p className="text-xs italic text-slate-700 mt-1.5 bg-white p-2 rounded-lg border border-slate-200">
+                              “{r.comment}” {r.rating ? `(${r.rating}/5 ★)` : ""}
+                            </p>
+                          )}
+                        </div>
+                        <button
+                          onClick={() =>
+                            setDeleteConfirm({ type: "reading", item: r })
+                          }
+                          title="Kaydı Sil"
+                          className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                        >
+                          <Trash2 className="w-4 h-4" />
+                        </button>
+                      </div>
+                    ))}
+                </div>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= ÖĞRENCİ PANELİ ================= */}
+        {currentUser.role === "student" && activeTab === "dashboard" && (
+          <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            {/* Okuma Giriş Kartı */}
+            <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm h-fit">
+              <h2 className="font-bold text-base mb-3 flex items-center gap-2">
+                <BookOpen className="w-5 h-5 text-indigo-600" />
+                <span>
+                  {readingForm.id ? "Okuma Kaydını Düzenle" : "Bugünkü Okumamı Ekle"}
+                </span>
+              </h2>
+
+              {activeBookInfo && !readingForm.id && (
+                <div className="mb-4 p-3 rounded-xl bg-indigo-50 border border-indigo-100 flex items-center justify-between gap-2">
+                  <div className="text-xs">
+                    <div className="font-semibold text-indigo-900">
+                      Devam Eden Kitap: {activeBookInfo.bookTitle}
+                    </div>
+                    <div className="text-indigo-700">
+                      {activeBookInfo.readSoFar} / {activeBookInfo.totalPages} sayfa okundu
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setReadingForm((prev) => ({
+                        ...prev,
+                        bookTitle: activeBookInfo.bookTitle,
+                        author: activeBookInfo.author,
+                        totalPages: String(activeBookInfo.totalPages),
+                      }))
+                    }
+                    className="px-2.5 py-1.5 rounded-lg bg-indigo-600 text-white text-xs font-medium shrink-0 cursor-pointer"
+                  >
+                    Devam Et
+                  </button>
+                </div>
+              )}
+
+              <form onSubmit={handleSaveReading} className="space-y-3">
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Kitap Adı *
+                  </label>
+                  <input
+                    type="text"
+                    value={readingForm.bookTitle}
+                    onChange={(e) =>
+                      setReadingForm({ ...readingForm, bookTitle: e.target.value })
+                    }
+                    placeholder="Kitap adını yazın"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    required
+                  />
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Yazar *
+                  </label>
+                  <input
+                    type="text"
+                    value={readingForm.author}
+                    onChange={(e) =>
+                      setReadingForm({ ...readingForm, author: e.target.value })
+                    }
+                    placeholder="Yazar adı"
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    required
+                  />
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Kitap Sayfa Sayısı *
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={readingForm.totalPages}
+                      onChange={(e) =>
+                        setReadingForm({
+                          ...readingForm,
+                          totalPages: e.target.value,
+                        })
+                      }
+                      placeholder="örn: 160"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                      required
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-xs font-medium text-slate-600 mb-1">
+                      Bugün Okunan Sayfa *
+                    </label>
+                    <input
+                      type="number"
+                      min="1"
+                      value={readingForm.pagesReadToday}
+                      onChange={(e) =>
+                        setReadingForm({
+                          ...readingForm,
+                          pagesReadToday: e.target.value,
+                        })
+                      }
+                      placeholder="örn: 25"
+                      className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                      required
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Okuma Tarihi
+                  </label>
+                  <input
+                    type="date"
+                    value={readingForm.date}
+                    onChange={(e) =>
+                      setReadingForm({ ...readingForm, date: e.target.value })
+                    }
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  />
+                </div>
+
+                {/* Kitap bitince yorum & puan */}
+                {Number(readingForm.totalPages) > 0 &&
+                  Number(readingForm.pagesReadToday) >=
+                    Number(readingForm.totalPages) && (
+                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
+                      <div className="text-xs font-semibold text-amber-900 flex items-center gap-1">
+                        <Star className="w-4 h-4 text-amber-500 fill-amber-500" />
+                        <span>Kitabı Tamamladın! Kısa Yorumunu Bırak</span>
+                      </div>
+                      <select
+                        value={readingForm.rating}
+                        onChange={(e) =>
+                          setReadingForm({
+                            ...readingForm,
+                            rating: Number(e.target.value),
+                          })
+                        }
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs"
+                      >
+                        <option value={5}>5 Yıldız — Harikaydı</option>
+                        <option value={4}>4 Yıldız — Çok Güzeldi</option>
+                        <option value={3}>3 Yıldız — Fena Değildi</option>
+                        <option value={2}>2 Yıldız — Pek Benlik Değildi</option>
+                        <option value={1}>1 Yıldız — Beğenmedim</option>
+                      </select>
+                      <textarea
+                        rows={2}
+                        value={readingForm.comment}
+                        onChange={(e) =>
+                          setReadingForm({
+                            ...readingForm,
+                            comment: e.target.value,
+                          })
+                        }
+                        placeholder="Bu kitap sana ne düşündürdü?"
+                        className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs"
+                      />
+                    </div>
+                  )}
+
+                <div className="flex gap-2">
+                  <button
+                    type="submit"
+                    className="flex-1 py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer"
+                  >
+                    {readingForm.id ? "Kaydı Güncelle" : "Okumayı Kaydet"}
+                  </button>
+                  {readingForm.id && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setReadingForm({
+                          id: null,
+                          bookTitle: "",
+                          author: "",
+                          totalPages: "",
+                          pagesReadToday: "",
+                          date: getTodayStr(),
+                          rating: 5,
+                          comment: "",
+                        })
+                      }
+                      className="px-3 py-2.5 rounded-xl border border-slate-300 text-xs cursor-pointer"
+                    >
+                      İptal
+                    </button>
+                  )}
+                </div>
+              </form>
+            </div>
+
+            {/* Öğrenci Geçmişi */}
+            <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+              <h2 className="font-bold text-base mb-4">Okuma Geçmişim</h2>
+              <div className="space-y-3">
+                {myReadings.map((r) => (
+                  <div
+                    key={r.id}
+                    className="p-3.5 rounded-xl border border-slate-100 bg-slate-50/70 flex items-start justify-between gap-3"
+                  >
+                    <div>
+                      <div className="font-semibold text-sm text-slate-900">
+                        {r.bookTitle}{" "}
+                        <span className="text-xs font-normal text-slate-500">
+                          — {r.author}
+                        </span>
+                      </div>
+                      <div className="text-xs text-slate-600 mt-0.5">
+                        Tarih: <strong>{r.date || formatDateOnly(r.createdAt)}</strong> •
+                        Bugün okunan:{" "}
+                        <strong className="text-indigo-700">
+                          {r.pagesReadToday} sayfa
+                        </strong>{" "}
+                        / {r.totalPages} sayfa
+                      </div>
+                      {r.comment && (
+                        <p className="text-xs text-slate-700 mt-1.5 bg-white p-2 rounded-lg border border-slate-200">
+                          “{r.comment}”
+                        </p>
+                      )}
+                    </div>
+                    <div className="flex gap-1">
+                      <button
+                        onClick={() =>
+                          setReadingForm({
+                            id: r.id,
+                            bookTitle: r.bookTitle || "",
+                            author: r.author || "",
+                            totalPages: String(r.totalPages || ""),
+                            pagesReadToday: String(r.pagesReadToday || ""),
+                            date: r.date || getTodayStr(),
+                            rating: r.rating || 5,
+                            comment: r.comment || "",
+                          })
+                        }
+                        className="p-1.5 rounded-lg text-slate-500 hover:bg-indigo-50 hover:text-indigo-600 cursor-pointer"
+                      >
+                        <Pencil className="w-4 h-4" />
+                      </button>
+                      <button
+                        onClick={() =>
+                          setDeleteConfirm({ type: "reading", item: r })
+                        }
+                        className="p-1.5 rounded-lg text-slate-500 hover:bg-red-50 hover:text-red-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                {myReadings.length === 0 && (
+                  <p className="text-sm text-slate-400 text-center py-8">
+                    Henüz okuma kaydı girmedin. Sol taraftan ilk okumayı ekleyebilirsin!
+                  </p>
+                )}
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* ================= RAPORLAR & GİRİŞ ANALİZİ ================= */}
+        {activeTab === "reports" && (
+          <ReportSection
+            currentUser={currentUser}
+            schools={schools}
+            users={users}
+            readings={filteredReadings}
+            loginLogs={filteredLogs}
+            reportPeriod={reportPeriod}
+            setReportPeriod={setReportPeriod}
+          />
+        )}
+      </main>
+
+      {/* PAROLA DEĞİŞTİRME MODALI */}
+      {pwdModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-100">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="font-bold text-base flex items-center gap-2">
+                <KeyRound className="w-5 h-5 text-indigo-600" />
+                <span>Parola Değiştir</span>
+              </h3>
+              {!currentUser.mustChangePassword && (
+                <button
+                  onClick={() => setPwdModalOpen(false)}
+                  className="text-slate-400 hover:text-slate-700 cursor-pointer"
+                >
+                  <X className="w-5 h-5" />
+                </button>
+              )}
+            </div>
+
+            {currentUser.mustChangePassword && (
+              <div className="mb-3 p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-800">
+                İlk girişiniz olduğu için lütfen yeni bir parola belirleyin.
+              </div>
+            )}
+
+            {pwdError && (
+              <div className="mb-3 p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                {pwdError}
+              </div>
+            )}
+
+            <form onSubmit={handlePasswordChange} className="space-y-3">
+              {!currentUser.mustChangePassword && (
+                <div>
+                  <label className="block text-xs font-medium text-slate-600 mb-1">
+                    Mevcut Parola
+                  </label>
+                  <input
+                    type="password"
+                    value={oldPwd}
+                    onChange={(e) => setOldPwd(e.target.value)}
+                    className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                    required
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Yeni Parola
+                </label>
+                <input
+                  type="password"
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  required
+                />
+              </div>
+
+              <div>
+                <label className="block text-xs font-medium text-slate-600 mb-1">
+                  Yeni Parola (Tekrar)
+                </label>
+                <input
+                  type="password"
+                  value={confirmPwd}
+                  onChange={(e) => setConfirmPwd(e.target.value)}
+                  className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
+                  required
+                />
+              </div>
+
+              <button
+                type="submit"
+                className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold cursor-pointer"
+              >
+                Parolayı Kaydet
+              </button>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* SİLME ONAY MODALI */}
+      {deleteConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-100">
+            <div className="flex items-center gap-2 text-red-600 font-bold text-base mb-2">
+              <AlertTriangle className="w-5 h-5" />
+              <span>Silme Onayı</span>
+            </div>
+            <p className="text-sm text-slate-600 mb-5">
+              <strong>
+                {deleteConfirm.item.name ||
+                  deleteConfirm.item.fullName ||
+                  deleteConfirm.item.bookTitle}
+              </strong>{" "}
+              kaydını silmek istediğine emin misin? Bu işlem geri alınamaz.
+            </p>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setDeleteConfirm(null)}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-medium cursor-pointer"
+              >
+                Vazgeç
+              </button>
+              <button
+                onClick={executeDelete}
+                className="px-4 py-2 rounded-xl bg-red-600 hover:bg-red-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                Evet, Sil
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+function ReportSection({
+  currentUser,
+  schools,
+  users,
+  readings,
+  loginLogs,
+  reportPeriod,
+  setReportPeriod,
+}) {
+  const totalPages = readings.reduce(
+    (s, r) => s + (Number(r.pagesReadToday) || 0),
+    0
+  );
+
+  // Öğrenci kendi raporu
+  if (currentUser.role === "student") {
+    const mine = readings.filter((r) => r.studentId === currentUser.id);
+    const myPages = mine.reduce((s, r) => s + (Number(r.pagesReadToday) || 0), 0);
+    const completedBooks = mine.filter((r) => r.isCompleted);
+    const streak = calculateStreak(mine);
+
+    const classmates = users.filter(
+      (u) =>
+        u.role === "student" &&
+        u.schoolId === currentUser.schoolId &&
+        u.branch === currentUser.branch
+    );
+    const ranked = classmates
+      .map((c) => ({
+        id: c.id,
+        fullName: c.fullName,
+        pages: readings
+          .filter((r) => r.studentId === c.id)
+          .reduce((s, r) => s + (Number(r.pagesReadToday) || 0), 0),
+      }))
+      .sort((a, b) => b.pages - a.pages);
+    const myRank = ranked.findIndex((r) => r.id === currentUser.id) + 1;
+
+    return (
+      <div className="space-y-6">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h2 className="text-lg font-bold">Kişisel Okuma & Aktivite Raporum</h2>
+          <div className="flex items-center gap-2 print:hidden">
+            <select
+              value={reportPeriod}
+              onChange={(e) => setReportPeriod(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs"
+            >
+              <option value="all">Tüm Zamanlar</option>
+              <option value="month">Son 30 Gün</option>
+              <option value="week">Son 7 Gün</option>
+            </select>
+            <button
+              onClick={() => window.print()}
+              className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-medium flex items-center gap-1 cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              <span>Yazdır</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
+          <StatCard label="Okunan Sayfa" value={myPages} icon={BookOpen} />
+          <StatCard label="Biten Kitap" value={completedBooks.length} icon={Award} />
+          <StatCard label="Okuma Serisi" value={`${streak} Gün`} icon={Flame} />
+          <StatCard
+            label="Sınıf Sıram / Giriş"
+            value={`${myRank || "-"}/${ranked.length || "-"} • ${
+              currentUser.loginCount || 0
+            }x`}
+            icon={ShieldCheck}
+          />
+        </div>
+      </div>
+    );
+  }
+
+  // Admin, Okul Yöneticisi ve Öğretmen için kullanıcı giriş & okuma tablosu
+  const visibleUsers = users.filter((u) => {
+    if (u.role === "admin") return false;
+    if (currentUser.role === "admin") return true;
+    if (currentUser.role === "school_admin")
+      return u.schoolId === currentUser.schoolId;
+    if (currentUser.role === "teacher")
+      return (
+        u.role === "student" &&
+        u.schoolId === currentUser.schoolId &&
+        (!u.teacherId ||
+          u.teacherId === currentUser.id ||
+          u.branch === currentUser.branch)
+      );
+    return false;
+  });
+
+  const rows = visibleUsers.map((u) => {
+    const school = schools.find((s) => s.id === u.schoolId);
+    const periodLogins = loginLogs.filter((l) => l.userId === u.id).length;
+    const userReadings = readings.filter((r) => r.studentId === u.id);
+    const readPages = userReadings.reduce(
+      (s, r) => s + (Number(r.pagesReadToday) || 0),
+      0
+    );
+
+    return {
+      AdSoyad: u.fullName,
+      KullaniciAdi: u.username,
+      Rol: ROLE_LABELS[u.role] || u.role,
+      Okul: school?.name || "-",
+      Sube: u.branch || "-",
+      ToplamGiris: u.loginCount || 0,
+      DonemGiris: periodLogins,
+      OkunanSayfa: readPages,
+      SonGiris: formatDateTime(u.lastLoginAt),
+    };
+  });
+
+  return (
+    <div className="space-y-6">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h2 className="text-lg font-bold">
+            Sistem Giriş Sayıları & Okuma Raporu
+          </h2>
+          <p className="text-xs text-slate-500">
+            Kullanıcıların kaç kere sisteme girdiği, son giriş zamanları ve okuma verileri
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2 print:hidden">
+          <select
+            value={reportPeriod}
+            onChange={(e) => setReportPeriod(e.target.value)}
+            className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs"
+          >
+            <option value="all">Tüm Zamanlar</option>
+            <option value="month">Son 30 Gün</option>
+            <option value="week">Son 7 Gün</option>
+          </select>
+
+          <button
+            onClick={() => downloadCsv("oku-yorum-rapor.csv", rows)}
+            className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium flex items-center gap-1 cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span>CSV İndir</span>
+          </button>
+
+          <button
+            onClick={() => window.print()}
+            className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-medium flex items-center gap-1 cursor-pointer"
+          >
+            <Printer className="w-3.5 h-3.5" />
+            <span>Yazdır</span>
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+        <StatCard label="Takip Edilen Kişi" value={rows.length} icon={Users} />
+        <StatCard
+          label="Toplam Giriş Kaydı"
+          value={rows.reduce((s, r) => s + r.ToplamGiris, 0)}
+          icon={Clock}
+        />
+        <StatCard
+          label="Toplam Okunan Sayfa"
+          value={totalPages.toLocaleString("tr-TR")}
+          icon={BookOpen}
+        />
+      </div>
+
+      <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="text-xs uppercase bg-slate-50 text-slate-600">
+            <tr>
+              <th className="px-3 py-2.5 rounded-l-xl">Ad Soyad</th>
+              <th className="px-3 py-2.5">Rol</th>
+              {currentUser.role === "admin" && (
+                <th className="px-3 py-2.5">Okul</th>
+              )}
+              <th className="px-3 py-2.5">Şube</th>
+              <th className="px-3 py-2.5">Kaç Kez Girdi?</th>
+              <th className="px-3 py-2.5">Okunan Sayfa</th>
+              <th className="px-3 py-2.5 rounded-r-xl">Son Giriş</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-slate-100">
+            {rows.map((r, idx) => (
+              <tr key={idx} className="hover:bg-slate-50/70">
+                <td className="px-3 py-3">
+                  <div className="font-semibold">{r.AdSoyad}</div>
+                  <div className="text-xs text-slate-400">@{r.KullaniciAdi}</div>
+                </td>
+                <td className="px-3 py-3 text-xs font-medium">{r.Rol}</td>
+                {currentUser.role === "admin" && (
+                  <td className="px-3 py-3 text-xs">{r.Okul}</td>
+                )}
+                <td className="px-3 py-3 text-xs">{r.Sube}</td>
+                <td className="px-3 py-3">
+                  <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 font-bold text-xs">
+                    {r.ToplamGiris} kez
+                  </span>
+                </td>
+                <td className="px-3 py-3 font-bold text-emerald-700">
+                  {r.OkunanSayfa}
+                </td>
+                <td className="px-3 py-3 text-xs text-slate-600">{r.SonGiris}</td>
+              </tr>
+            ))}
+            {rows.length === 0 && (
+              <tr>
+                <td
+                  colSpan={7}
+                  className="px-3 py-8 text-center text-slate-400 text-sm"
+                >
+                  Gösterilecek rapor kaydı bulunamadı.
+                </td>
+              </tr>
+            )}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function StatCard({ label, value, icon: Icon }) {
+  return (
+    <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm flex items-center gap-3.5">
+      <div className="w-11 h-11 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center shrink-0">
+        <Icon className="w-5 h-5" />
+      </div>
+      <div>
+        <div className="text-xs text-slate-500">{label}</div>
+        <div className="text-lg font-bold text-slate-900">{value}</div>
+      </div>
+    </div>
+  );
+}
