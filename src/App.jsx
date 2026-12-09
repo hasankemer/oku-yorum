@@ -1528,8 +1528,6 @@ export default function App() {
           famList.length > 0 ||
           (r.companionType && r.companionType !== COMPANION_OPTIONS[0])
         );
-      if (sharingFilter === "noted")
-        return famList.some((f) => (f.note || "").trim());
       return true;
     })
     .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
@@ -2421,7 +2419,6 @@ export default function App() {
                     {[
                       { id: "all", label: "Tümü" },
                       { id: "shared", label: "Paylaşımlı / Aile" },
-                      { id: "noted", label: "Notlu" },
                     ].map((sf) => (
                       <button
                         key={sf.id}
@@ -2460,7 +2457,7 @@ export default function App() {
                             <strong>
                               {r.date || formatDateOnly(r.createdAt)}
                             </strong>{" "}
-- Bugün okunan:{" "}
+                            • Bugün okunan:{" "}
                             <strong>{r.pagesReadToday} sayfa</strong> / Toplam:{" "}
                             {r.totalPages} sayfa
                             {r.companionType &&
@@ -2480,7 +2477,6 @@ export default function App() {
                                   </strong>{" "}
                                   {f.bookTitle || "Kitap belirtilmedi"}
                                   {f.pagesRead ? ` • ${f.pagesRead} sayfa` : ""}
-                                  {f.note ? ` — “${f.note}”` : ""}
                                 </div>
                               ))}
                             </div>
@@ -2749,16 +2745,6 @@ export default function App() {
                               className="px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs"
                             />
                           </div>
-
-                          <input
-                            type="text"
-                            value={entry.note}
-                            onChange={(e) =>
-                              handleFamilyEntryChange(idx, "note", e.target.value)
-                            }
-                            placeholder="Kısa not..."
-                            className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs"
-                          />
                         </div>
                       ))}
 
@@ -2853,7 +2839,7 @@ export default function App() {
                           <strong>
                             {r.date || formatDateOnly(r.createdAt)}
                           </strong>{" "}
-- Bugün okunan:{" "}
+                          • Bugün okunan:{" "}
                           <strong className="text-indigo-700">
                             {r.pagesReadToday} sayfa
                           </strong>{" "}
@@ -2875,7 +2861,6 @@ export default function App() {
                                 <strong>{f.relation || "Yakın"}</strong>
                                 {f.bookTitle ? ` • “${f.bookTitle}”` : ""}
                                 {f.pagesRead ? ` (${f.pagesRead} sayfa)` : ""}
-                                {f.note ? ` — “${f.note}”` : ""}
                               </div>
                             ))}
                           </div>
@@ -3685,7 +3670,7 @@ function ReportSection({
             </div>
             <div className="mt-3 pt-3 border-t border-slate-100 text-[11px] text-slate-500">
               Aile katkılı kayıt sayısı: <strong>{familyShares.length}</strong>{" "}
-- Seçili dönem sınıf sırası:{" "}
+              • Seçili dönem sınıf sırası:{" "}
               <strong>
                 {myRank || "-"} / {ranked.length || "-"}
               </strong>
