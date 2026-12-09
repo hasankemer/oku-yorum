@@ -1461,7 +1461,7 @@ export default function App() {
                 type="text"
                 value={loginUsername}
                 onChange={(e) => setLoginUsername(e.target.value)}
-                placeholder="örn: admin veya ogretmen1"
+                placeholder="Kullanıcı adınız"
                 className="w-full px-3.5 py-2.5 rounded-xl border border-slate-300 focus:ring-2 focus:ring-indigo-500 focus:border-indigo-500 outline-none text-sm"
                 required
               />
@@ -1489,10 +1489,7 @@ export default function App() {
               {loginLoading ? "Giriş yapılıyor..." : "Sisteme Giriş Yap"}
             </button>
 
-            <div className="pt-3 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between">
-              <span>
-                İlk Yönetici: <strong>admin</strong> / <strong>123</strong>
-              </span>
+            <div className="pt-3 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-end">
               <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">
                 <span className="w-2 h-2 rounded-full bg-emerald-500" />
                 {dbReady ? "Firestore Bağlı" : "Bağlanıyor..."}
@@ -1668,7 +1665,6 @@ export default function App() {
       </header>
 
       <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
-        {/* ================= PUANLAMA MANTIĞI BİLGİ SAYFASI (TÜM ROLLER) ================= */}
         {activeTab === "scoring" && <ScoringGuideSection />}
 
         {/* ================= ADMIN PANELİ ================= */}
@@ -2364,7 +2360,7 @@ export default function App() {
                                 {st.scoreInfo.totalScore} puan
                               </div>
                               <div className="text-[11px] text-slate-500">
-                                Çocuk: {st.scoreInfo.childScore} • Aile: +
+                                Ham: {st.scoreInfo.childScore} • Aile: +
                                 {st.scoreInfo.familyScore}
                               </div>
                             </td>
@@ -3211,7 +3207,7 @@ function ScoringGuideSection() {
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3">
           <h3 className="font-bold text-base text-indigo-900 flex items-center gap-2">
             <Trophy className="w-5 h-5 text-indigo-600" />
-            <span>1. Çocuk Okuma Puanı</span>
+            <span>1. Çocuk Okuma Puanı (Ham Puan)</span>
           </h3>
           <ul className="space-y-2 text-sm text-slate-700 list-disc pl-5">
             <li>
@@ -3290,6 +3286,9 @@ function ReportSection({
   selectedMonth,
   setSelectedMonth,
 }) {
+  const [showAllRaw, setShowAllRaw] = useState(false);
+  const [showAllWithFamily, setShowAllWithFamily] = useState(false);
+
   const activeFilter = useMemo(() => {
     if (reportScope === "year") {
       return { year: selectedYear, month: "all" };
@@ -3310,7 +3309,7 @@ function ReportSection({
       ? `${selectedYear} Yılı`
       : `${selectedYear} / ${activeMonthLabel}`;
 
-  // ================= ÖĞRENCİ RAPORU: GENEL, YIL VE AY PUANLARI =================
+  // ================= ÖĞRENCİ RAPORU =================
   if (currentUser.role === "student") {
     const mineAll = allReadings.filter((r) => r.studentId === currentUser.id);
     const generalScore = calculateScoreBreakdown(mineAll);
@@ -3486,7 +3485,6 @@ function ReportSection({
           </div>
         </div>
 
-        {/* Genel / Yıl / Ay Ana Puan Kartları */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="bg-white p-4 rounded-2xl border border-indigo-200 shadow-sm">
             <div className="text-xs text-slate-500">Genel Puan (Tüm Zamanlar)</div>
@@ -3494,7 +3492,7 @@ function ReportSection({
               {generalScore.totalScore} puan
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
-              Çocuk: {generalScore.childScore} • Aile: +
+              Ham: {generalScore.childScore} • Aile: +
               {generalScore.familyScore}
             </div>
           </div>
@@ -3505,7 +3503,7 @@ function ReportSection({
               {yearScore.totalScore} puan
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
-              Çocuk: {yearScore.childScore} • Aile: +{yearScore.familyScore}
+              Ham: {yearScore.childScore} • Aile: +{yearScore.familyScore}
             </div>
           </div>
 
@@ -3517,12 +3515,11 @@ function ReportSection({
               {monthScore.totalScore} puan
             </div>
             <div className="text-[11px] text-slate-500 mt-1">
-              Çocuk: {monthScore.childScore} • Aile: +{monthScore.familyScore}
+              Ham: {monthScore.childScore} • Aile: +{monthScore.familyScore}
             </div>
           </div>
         </div>
 
-        {/* 12 Aylık (Ocak - Aralık) Puan Tablosu */}
         <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
           <div className="flex items-center justify-between mb-3">
             <h3 className="font-bold text-base">
@@ -3568,7 +3565,7 @@ function ReportSection({
                       isSelected ? "text-indigo-100" : "text-slate-500"
                     }`}
                   >
-                    Çocuk {m.childScore} + Aile {m.familyScore}
+                    Ham {m.childScore} + Aile {m.familyScore}
                   </div>
                 </button>
               );
@@ -3699,7 +3696,81 @@ function ReportSection({
     );
   }
 
-  // ================= ÖĞRETMEN / YÖNETİCİ / ADMİN RAPORU =================
+  // ================= ÖĞRETMEN / MÜDÜR / ADMİN RAPORU =================
+  const scopeLabelText =
+    currentUser.role === "admin"
+      ? "Tüm Gruplar / Tüm Okullar"
+      : currentUser.role === "school_admin"
+      ? "Kendi Okulunuz"
+      : `Kendi Sınıfınız (${currentUser.branch || "Şube"})`;
+
+  const scopedStudents = users.filter((u) => {
+    if (u.role !== "student") return false;
+    if (currentUser.role === "admin") return true;
+    if (currentUser.role === "school_admin")
+      return u.schoolId === currentUser.schoolId;
+    if (currentUser.role === "teacher")
+      return (
+        u.schoolId === currentUser.schoolId &&
+        (!u.teacherId ||
+          u.teacherId === currentUser.id ||
+          u.branch === currentUser.branch)
+      );
+    return false;
+  });
+
+  const studentScoreRows = scopedStudents.map((st) => {
+    const school = schools.find((s) => s.id === st.schoolId);
+    const stReadings = allReadings.filter((r) => r.studentId === st.id);
+    const generalScore = calculateScoreBreakdown(stReadings);
+    const yearScore = calculateScoreBreakdown(stReadings, {
+      year: selectedYear,
+      month: "all",
+    });
+    const monthScore = calculateScoreBreakdown(stReadings, {
+      year: selectedYear,
+      month: selectedMonth,
+    });
+    const activeScore =
+      reportScope === "general"
+        ? generalScore
+        : reportScope === "year"
+        ? yearScore
+        : monthScore;
+
+    return {
+      id: st.id,
+      fullName: st.fullName,
+      username: st.username,
+      schoolName: school?.name || "-",
+      branch: st.branch || "-",
+      rawScore: activeScore.childScore,
+      familyBonus: activeScore.familyScore,
+      withFamilyScore: activeScore.totalScore,
+      pages: activeScore.childPages,
+      streak: generalScore.streak,
+      generalTotal: generalScore.totalScore,
+      yearTotal: yearScore.totalScore,
+      monthTotal: monthScore.totalScore,
+      loginCount: st.loginCount || 0,
+      lastLoginAt: formatDateTime(st.lastLoginAt),
+    };
+  });
+
+  const topByRawScore = [...studentScoreRows].sort(
+    (a, b) => b.rawScore - a.rawScore || b.pages - a.pages
+  );
+  const topByWithFamilyScore = [...studentScoreRows].sort(
+    (a, b) => b.withFamilyScore - a.withFamilyScore || b.rawScore - a.rawScore
+  );
+
+  const displayedRawList = showAllRaw
+    ? topByRawScore
+    : topByRawScore.slice(0, 5);
+  const displayedWithFamilyList = showAllWithFamily
+    ? topByWithFamilyScore
+    : topByWithFamilyScore.slice(0, 5);
+
   const visibleUsers = users.filter((u) => {
     if (u.role === "admin") return false;
     if (currentUser.role === "admin") return true;
@@ -3741,12 +3812,12 @@ function ReportSection({
       Rol: ROLE_LABELS[u.role] || u.role,
       Okul: school?.name || "-",
       Sube: u.branch || "-",
+      HamPuan: activeScore.childScore,
+      AileKatki: activeScore.familyScore,
+      AileIleBeraberPuan: activeScore.totalScore,
       GenelPuan: generalScore.totalScore,
       YilPuani: yearScore.totalScore,
       AyPuani: monthScore.totalScore,
-      SeciliDonemPuani: activeScore.totalScore,
-      CocukPuani: activeScore.childScore,
-      AilePuani: activeScore.familyScore,
       OkunanSayfa: activeScore.childPages,
       SeriGun: generalScore.streak,
       ToplamGiris: u.loginCount || 0,
@@ -3760,8 +3831,8 @@ function ReportSection({
     0
   );
 
-  const inactiveStudentsCount = rows.filter(
-    (r) => r.Rol === ROLE_LABELS.student && r.OkunanSayfa === 0
+  const inactiveStudentsCount = studentScoreRows.filter(
+    (r) => r.pages === 0
   ).length;
 
   return (
@@ -3769,11 +3840,10 @@ function ReportSection({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold">
-            Genel, Yıllık ({selectedYear}) & Aylık ({activeMonthLabel}) Puan
-            Raporu
+            Puan Raporları ({scopeLabelText})
           </h2>
           <p className="text-xs text-slate-500">
-            Aktif görünüm: <strong>{activeScopeTitle}</strong>
+            Aktif dönem: <strong>{activeScopeTitle}</strong>
           </p>
         </div>
 
@@ -3832,8 +3902,139 @@ function ReportSection({
         </div>
       </div>
 
+      {/* İKİ AYRI SIRALAMA: EN ÇOK HAM PUAN & EN ÇOK AİLE İLE BERABER PUAN */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 className="font-bold text-base text-indigo-950 flex items-center gap-2">
+                <Trophy className="w-4 h-4 text-indigo-600" />
+                <span>
+                  En Çok Ham Puan ({showAllRaw ? "Tüm Liste" : "İlk 5"})
+                </span>
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                {scopeLabelText} • {activeScopeTitle}
+              </p>
+            </div>
+
+            {topByRawScore.length > 5 && (
+              <button
+                type="button"
+                onClick={() => setShowAllRaw((prev) => !prev)}
+                className="px-2.5 py-1 rounded-lg border border-indigo-200 bg-indigo-50/70 hover:bg-indigo-100 text-indigo-700 text-xs font-medium cursor-pointer"
+              >
+                {showAllRaw ? "İlk 5'i Göster" : "Tümünü Gör"}
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            {displayedRawList.map((item, idx) => (
+              <div
+                key={item.id}
+                className="p-2.5 rounded-xl border border-slate-100 bg-slate-50/70 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-6 h-6 rounded-full bg-indigo-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                    {idx + 1}
+                  </span>
+                  <div className="truncate">
+                    <div className="text-xs font-semibold text-slate-900 truncate">
+                      {item.fullName}
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      {item.branch} • {item.pages} sayfa
+                      {currentUser.role === "admin" ? ` • ${item.schoolName}` : ""}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-sm font-bold text-indigo-700">
+                    {item.rawScore} puan
+                  </div>
+                  <div className="text-[10px] text-slate-400">Ham puan</div>
+                </div>
+              </div>
+            ))}
+            {displayedRawList.length === 0 && (
+              <p className="text-xs text-slate-400 text-center py-6">
+                Bu kapsamda öğrenci bulunmuyor.
+              </p>
+            )}
+          </div>
+        </div>
+
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="flex items-center justify-between gap-2 mb-3">
+            <div>
+              <h3 className="font-bold text-base text-emerald-950 flex items-center gap-2">
+                <HeartHandshake className="w-4 h-4 text-emerald-600" />
+                <span>
+                  En Çok Aile ile Beraber Puan (
+                  {showAllWithFamily ? "Tüm Liste" : "İlk 5"})
+                </span>
+              </h3>
+              <p className="text-[11px] text-slate-500">
+                {scopeLabelText} • {activeScopeTitle}
+              </p>
+            </div>
+
+            {topByWithFamilyScore.length > 5 && (
+              <button
+                type="button"
+                onClick={() => setShowAllWithFamily((prev) => !prev)}
+                className="px-2.5 py-1 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100 text-emerald-800 text-xs font-medium cursor-pointer"
+              >
+                {showAllWithFamily ? "İlk 5'i Göster" : "Tümünü Gör"}
+              </button>
+            )}
+          </div>
+
+          <div className="space-y-2">
+            {displayedWithFamilyList.map((item, idx) => (
+              <div
+                key={item.id}
+                className="p-2.5 rounded-xl border border-slate-100 bg-slate-50/70 flex items-center justify-between gap-3"
+              >
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <span className="w-6 h-6 rounded-full bg-emerald-600 text-white text-xs font-bold flex items-center justify-center shrink-0">
+                    {idx + 1}
+                  </span>
+                  <div className="truncate">
+                    <div className="text-xs font-semibold text-slate-900 truncate">
+                      {item.fullName}
+                    </div>
+                    <div className="text-[11px] text-slate-500 truncate">
+                      {item.branch} • Ham: {item.rawScore} + Aile: +
+                      {item.familyBonus}
+                      {currentUser.role === "admin" ? ` • ${item.schoolName}` : ""}
+                    </div>
+                  </div>
+                </div>
+                <div className="text-right shrink-0">
+                  <div className="text-sm font-bold text-emerald-700">
+                    {item.withFamilyScore} puan
+                  </div>
+                  <div className="text-[10px] text-slate-400">Toplam puan</div>
+                </div>
+              </div>
+            ))}
+            {displayedWithFamilyList.length === 0 && (
+              <p className="text-xs text-slate-400 text-center py-6">
+                Bu kapsamda öğrenci bulunmuyor.
+              </p>
+            )}
+          </div>
+        </div>
+      </div>
+
       <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
-        <StatCard label="Takip Edilen Kişi" value={rows.length} icon={Users} />
+        <StatCard
+          label="Kapsamdaki Öğrenci"
+          value={studentScoreRows.length}
+          icon={Users}
+        />
         <StatCard
           label="Toplam Giriş Kaydı"
           value={loginLogs.length}
@@ -3852,6 +4053,7 @@ function ReportSection({
       </div>
 
       <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm overflow-x-auto">
+        <h3 className="font-bold text-base mb-3">Detaylı Kullanıcı & Puan Tablosu</h3>
         <table className="w-full text-sm text-left">
           <thead className="text-xs uppercase bg-slate-50 text-slate-600">
             <tr>
@@ -3860,10 +4062,10 @@ function ReportSection({
               {currentUser.role === "admin" && (
                 <th className="px-3 py-2.5">Okul</th>
               )}
-              <th className="px-3 py-2.5">Genel Puan</th>
-              <th className="px-3 py-2.5">{selectedYear} Yıl Puanı</th>
-              <th className="px-3 py-2.5">{activeMonthLabel} Ay Puanı</th>
-              <th className="px-3 py-2.5">Giriş / Seri</th>
+              <th className="px-3 py-2.5">Ham Puan</th>
+              <th className="px-3 py-2.5">Aile ile Beraber</th>
+              <th className="px-3 py-2.5">{selectedYear} Yıl</th>
+              <th className="px-3 py-2.5">{activeMonthLabel} Ay</th>
               <th className="px-3 py-2.5 rounded-r-xl">Son Giriş</th>
             </tr>
           </thead>
@@ -3881,19 +4083,16 @@ function ReportSection({
                   <td className="px-3 py-3 text-xs">{r.Okul}</td>
                 )}
                 <td className="px-3 py-3 font-bold text-indigo-700">
-                  {r.GenelPuan}
+                  {r.HamPuan}
                 </td>
                 <td className="px-3 py-3 font-bold text-emerald-700">
+                  {r.AileIleBeraberPuan}
+                </td>
+                <td className="px-3 py-3 font-semibold text-slate-800">
                   {r.YilPuani}
                 </td>
-                <td className="px-3 py-3 font-bold text-amber-700">
+                <td className="px-3 py-3 font-semibold text-amber-700">
                   {r.AyPuani}
-                </td>
-                <td className="px-3 py-3 text-xs">
-                  <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold">
-                    {r.ToplamGiris} giriş
-                  </span>{" "}
-                  <span className="text-slate-500">• {r.SeriGun}g</span>
                 </td>
                 <td className="px-3 py-3 text-xs text-slate-600">
                   {r.SonGiris}
