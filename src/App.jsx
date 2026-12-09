@@ -103,6 +103,127 @@ function calculateStreak(userReadings) {
   return streak;
 }
 
+function calculateBestStreak(userReadings) {
+  if (!userReadings || userReadings.length === 0) return 0;
+  const uniqueDates = Array.from(
+    new Set(userReadings.map((r) => formatDateOnly(r.date || r.createdAt)))
+  ).sort((a, b) => (a > b ? 1 : -1));
+
+  if (uniqueDates.length === 0) return 0;
+  let best = 1;
+  let current = 1;
+
+  for (let i = 1; i < uniqueDates.length; i++) {
+    const prev = new Date(uniqueDates[i - 1] + "T00:00:00");
+    const curr = new Date(uniqueDates[i] + "T00:00:00");
+    const diffDays = Math.round((curr - prev) / (1000 * 60 * 60 * 24));
+    if (diffDays === 1) {
+      current += 1;
+      if (current > best) best = current;
+    } else {
+      current = 1;
+    }
+  }
+  return best;
+}
+
+function getStudentBadges(pages, completedBooksCount, streak) {
+  return [
+    {
+      id: "first_page",
+      title: "İlk Sayfa",
+      desc: "İlk okuma kaydını gir",
+      earned: pages > 0,
+    },
+    {
+      id: "streak_3",
+      title: "3 Günlük Seri",
+      desc: "3 gün üst üste oku",
+      earned: streak >= 3,
+    },
+    {
+      id: "streak_7",
+      title: "Alev Serisi",
+      desc: "7 gün üst üste oku",
+      earned: streak >= 7,
+    },
+    {
+      id: "book_1",
+      title: "İlk Kitap",
+      desc: "1 kitabı tamamla",
+      earned: completedBooksCount >= 1,
+    },
+    {
+      id: "pages_250",
+      title: "Sayfa Avcısı",
+      desc: "250 sayfaya ulaş",
+      earned: pages >= 250,
+    },
+    {
+      id: "pages_1000",
+      title: "Okuma Ustası",
+      desc: "1000 sayfaya ulaş",
+      earned: pages >= 1000,
+    },
+  ];
+}
+
+function getMotivationFeedback({
+  myPages,
+  completedBooksCount,
+  streak,
+  bestStreak,
+  rank,
+  classSize,
+  gapToLeader,
+  readToday,
+}) {
+  const messages = [];
+
+  if (!readToday) {
+    messages.push(
+      streak > 0
+        ? `Bugün henüz okuma girmedin! ${streak} günlük serini korumak için bugün birkaç sayfa okuman yeterli.`
+        : "Bugün kısa bir okuma molasıyla yeni bir okuma serisi başlatabilirsin."
+    );
+  } else {
+    messages.push(
+      `Bugünkü okuman kaydedildi! ${streak} günlük serin devam ediyor.`
+    );
+  }
+
+  if (rank === 1 && classSize > 1) {
+    messages.push(
+      "Harika iş! Şu an sınıfında sayfa sayısında zirvedesin — yerini korumaya devam!"
+    );
+  } else if (rank > 1 && gapToLeader > 0) {
+    messages.push(
+      `Sınıf birincisiyle aranda ${gapToLeader} sayfa fark var. Küçük ama düzenli adımlarla bu fark kapanır.`
+    );
+  }
+
+  const nextMilestone = [100, 250, 500, 1000, 2000].find((m) => myPages < m);
+  if (nextMilestone) {
+    messages.push(
+      `${nextMilestone} sayfa hedefine yalnızca ${nextMilestone - myPages} sayfa kaldı.`
+    );
+  }
+
+  if (bestStreak > streak && bestStreak >= 2) {
+    messages.push(
+      `En iyi serin ${bestStreak} gündü; bu rekoru geçmeye çok yakınsın!`
+    );
+  }
+
+  if (completedBooksCount === 0 && myPages >= 50) {
+    messages.push(
+      "Sayfa birikimin güzel gidiyor; ilk kitabını bitirdiğinde yorum ve yıldız bırakmayı unutma!"
+    );
+  }
+
+  return messages;
+}
+
 function downloadCsv(filename, rows) {
   if (!rows || rows.length === 0) return;
   const headers = Object.keys(rows[0]);
@@ -2283,14 +2404,51 @@ function ReportSection({
     0
   );
 
+  // ================= ÖĞRENCİ RAPORU & GÜDÜLEYİCİ DÖNÜTLER =================
   if (currentUser.role === "student") {
     const mine = readings.filter((r) => r.studentId === currentUser.id);
     const myPages = mine.reduce(
       (s, r) => s + (Number(r.pagesReadToday) || 0),
       0
     );
-    const completedBooks = mine.filter((r) => r.isCompleted);
     const streak = calculateStreak(mine);
+    const bestStreak = calculateBestStreak(mine);
+    const todayStr = getTodayStr();
+    const readToday = mine.some(
+      (r) => (r.date || formatDateOnly(r.createdAt)) === todayStr
+    );
+
+    const bookMap = {};
+    for (const r of mine) {
+      const key = `${(r.bookTitle || "").trim().toLowerCase()}__${(
+        r.author || ""
+      )
+        .trim()
+        .toLowerCase()}`;
+      if (!bookMap[key]) {
+        bookMap[key] = {
+          bookTitle: r.bookTitle,
+          author: r.author,
+          totalPages: Number(r.totalPages) || 0,
+          readPages: 0,
+          isCompleted: false,
+          rating: null,
+          comment: "",
+        };
+      }
+      bookMap[key].readPages += Number(r.pagesReadToday) || 0;
+      if (Number(r.totalPages) > bookMap[key].totalPages) {
+        bookMap[key].totalPages = Number(r.totalPages);
+      }
+      if (r.isCompleted || bookMap[key].readPages >= bookMap[key].totalPages) {
+        bookMap[key].isCompleted = true;
+      }
+      if (r.rating) bookMap[key].rating = r.rating;
+      if (r.comment) bookMap[key].comment = r.comment;
+    }
+
+    const booksList = Object.values(bookMap);
+    const completedBooks = booksList.filter((b) => b.isCompleted);
 
     const classmates = users.filter(
       (u) =>
@@ -2307,12 +2465,37 @@ function ReportSection({
           .reduce((s, r) => s + (Number(r.pagesReadToday) || 0), 0),
       }))
       .sort((a, b) => b.pages - a.pages);
-    const myRank = ranked.findIndex((r) => r.id === currentUser.id) + 1;
+
+    const myRankIdx = ranked.findIndex((r) => r.id === currentUser.id);
+    const myRank = myRankIdx >= 0 ? myRankIdx + 1 : null;
+    const leaderPages = ranked.length > 0 ? ranked[0].pages : myPages;
+    const gapToLeader = Math.max(leaderPages - myPages, 0);
+
+    const badges = getStudentBadges(myPages, completedBooks.length, streak);
+    const earnedCount = badges.filter((b) => b.earned).length;
+
+    const feedbackList = getMotivationFeedback({
+      myPages,
+      completedBooksCount: completedBooks.length,
+      streak,
+      bestStreak,
+      rank: myRank,
+      classSize: ranked.length,
+      gapToLeader,
+      readToday,
+    });
 
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <h2 className="text-lg font-bold">Kişisel Okuma & Aktivite Raporum</h2>
+          <div>
+            <h2 className="text-lg font-bold">
+              Kişisel Okuma Karnem & Güdülenme Panosu
+            </h2>
+            <p className="text-xs text-slate-500">
+              Serin, rozetlerin, kitap ilerlemelerin ve sana özel geri bildirimler
+            </p>
+          </div>
           <div className="flex items-center gap-2 print:hidden">
             <select
               value={reportPeriod}
@@ -2340,19 +2523,137 @@ function ReportSection({
             value={completedBooks.length}
             icon={Award}
           />
-          <StatCard label="Okuma Serisi" value={`${streak} Gün`} icon={Flame} />
           <StatCard
-            label="Sınıf Sıram / Giriş"
-            value={`${myRank || "-"}/${ranked.length || "-"} • ${
-              currentUser.loginCount || 0
-            }x`}
+            label="Güncel Seri / Rekor"
+            value={`${streak}g / ${bestStreak}g`}
+            icon={Flame}
+          />
+          <StatCard
+            label="Sınıf Sıram / Rozet"
+            value={`${myRank || "-"}/${ranked.length || "-"} • ${earnedCount}/${
+              badges.length
+            }`}
             icon={ShieldCheck}
           />
+        </div>
+
+        <div className="bg-gradient-to-r from-indigo-50 via-white to-amber-50 p-5 rounded-2xl border border-indigo-100 shadow-sm">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-bold text-sm text-indigo-950 flex items-center gap-2">
+              <Flame className="w-4 h-4 text-amber-500" />
+              <span>Sana Özel Okuma Dönütleri</span>
+            </h3>
+            <span
+              className={`text-xs px-2.5 py-0.5 rounded-full font-medium ${
+                readToday
+                  ? "bg-emerald-100 text-emerald-800"
+                  : "bg-amber-100 text-amber-800"
+              }`}
+            >
+              {readToday ? "Bugün Okuma Yapıldı" : "Bugün Henüz Girilmedi"}
+            </span>
+          </div>
+          <ul className="space-y-2 text-xs sm:text-sm text-slate-700">
+            {feedbackList.map((msg, i) => (
+              <li key={i} className="flex items-start gap-2">
+                <CheckCircle2 className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" />
+                <span>{msg}</span>
+              </li>
+            ))}
+          </ul>
+        </div>
+
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+            <h3 className="font-bold text-base mb-3">
+              Rozetlerim ({earnedCount} / {badges.length})
+            </h3>
+            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+              {badges.map((b) => (
+                <div
+                  key={b.id}
+                  className={`p-3 rounded-xl border text-left transition ${
+                    b.earned
+                      ? "bg-amber-50/80 border-amber-200 text-slate-900"
+                      : "bg-slate-50 border-slate-200/70 text-slate-400 opacity-75"
+                  }`}
+                >
+                  <div className="flex items-center justify-between mb-1">
+                    <Award
+                      className={`w-4 h-4 ${
+                        b.earned ? "text-amber-600" : "text-slate-400"
+                      }`}
+                    />
+                    <span className="text-[10px] font-semibold uppercase">
+                      {b.earned ? "Açıldı" : "Kilitli"}
+                    </span>
+                  </div>
+                  <div className="text-xs font-bold">{b.title}</div>
+                  <div className="text-[11px] mt-0.5">{b.desc}</div>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+            <h3 className="font-bold text-base mb-3">Kitap İlerleme Durumum</h3>
+            <div className="space-y-3">
+              {booksList.map((b, idx) => {
+                const pct =
+                  b.totalPages > 0
+                    ? Math.min(Math.round((b.readPages / b.totalPages) * 100), 100)
+                    : 0;
+                return (
+                  <div
+                    key={idx}
+                    className="p-3 rounded-xl border border-slate-100 bg-slate-50/60"
+                  >
+                    <div className="flex items-center justify-between gap-2 text-xs mb-1">
+                      <span className="font-semibold text-slate-800">
+                        {b.bookTitle}{" "}
+                        <span className="font-normal text-slate-500">
+                          ({b.author})
+                        </span>
+                      </span>
+                      <span className="font-bold text-indigo-700">
+                        {b.readPages}/{b.totalPages} sayfa (%{pct})
+                      </span>
+                    </div>
+                    <div className="w-full h-2 bg-slate-200 rounded-full overflow-hidden">
+                      <div
+                        className={`h-full rounded-full ${
+                          b.isCompleted ? "bg-emerald-500" : "bg-indigo-600"
+                        }`}
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    {b.isCompleted && (
+                      <div className="mt-1.5 flex items-center justify-between text-[11px] text-emerald-700">
+                        <span>Tamamlandı</span>
+                        {b.rating ? <span>Puan: {b.rating}/5 ★</span> : null}
+                      </div>
+                    )}
+                    {b.comment && (
+                      <p className="text-[11px] italic text-slate-600 mt-1">
+                        “{b.comment}”
+                      </p>
+                    )}
+                  </div>
+                );
+              })}
+              {booksList.length === 0 && (
+                <p className="text-xs text-slate-400 text-center py-6">
+                  Henüz kitap ilerlemesi bulunmuyor.
+                </p>
+              )}
+            </div>
+          </div>
         </div>
       </div>
     );
   }
 
+  // ================= ÖĞRETMEN / YÖNETİCİ / ADMİN RAPORU =================
   const visibleUsers = users.filter((u) => {
     if (u.role === "admin") return false;
     if (currentUser.role === "admin") return true;
@@ -2377,6 +2678,8 @@ function ReportSection({
       (s, r) => s + (Number(r.pagesReadToday) || 0),
       0
     );
+    const streak = calculateStreak(userReadings);
+    const completedCount = userReadings.filter((r) => r.isCompleted).length;
 
     return {
       AdSoyad: u.fullName,
@@ -2387,20 +2690,25 @@ function ReportSection({
       ToplamGiris: u.loginCount || 0,
       DonemGiris: periodLogins,
       OkunanSayfa: readPages,
+      SeriGun: streak,
+      BitenKitap: completedCount,
       SonGiris: formatDateTime(u.lastLoginAt),
     };
   });
+
+  const inactiveStudentsCount = rows.filter(
+    (r) => r.Rol === ROLE_LABELS.student && r.OkunanSayfa === 0
+  ).length;
 
   return (
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold">
-            Sistem Giriş Sayıları & Okuma Raporu
+            Sistem Giriş Sayıları, Seriler & Okuma Raporu
           </h2>
           <p className="text-xs text-slate-500">
-            Kullanıcıların kaç kere sisteme girdiği, son giriş zamanları ve
-            okuma verileri
+            Giriş sayıları, okuma serileri, biten kitaplar ve sayfa toplamları
           </p>
         </div>
 
@@ -2433,7 +2741,7 @@ function ReportSection({
         </div>
       </div>
 
-      <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+      <div className="grid grid-cols-1 sm:grid-cols-4 gap-4">
         <StatCard label="Takip Edilen Kişi" value={rows.length} icon={Users} />
         <StatCard
           label="Toplam Giriş Kaydı"
@@ -2444,6 +2752,11 @@ function ReportSection({
           label="Toplam Okunan Sayfa"
           value={totalPages.toLocaleString("tr-TR")}
           icon={BookOpen}
+        />
+        <StatCard
+          label="0 Sayfa Öğrenci"
+          value={inactiveStudentsCount}
+          icon={Flame}
         />
       </div>
 
@@ -2458,6 +2771,7 @@ function ReportSection({
               )}
               <th className="px-3 py-2.5">Şube</th>
               <th className="px-3 py-2.5">Kaç Kez Girdi?</th>
+              <th className="px-3 py-2.5">Seri</th>
               <th className="px-3 py-2.5">Okunan Sayfa</th>
               <th className="px-3 py-2.5 rounded-r-xl">Son Giriş</th>
             </tr>
@@ -2479,6 +2793,9 @@ function ReportSection({
                     {r.ToplamGiris} kez
                   </span>
                 </td>
+                <td className="px-3 py-3 text-xs font-semibold text-amber-700">
+                  {r.SeriGun} gün
+                </td>
                 <td className="px-3 py-3 font-bold text-emerald-700">
                   {r.OkunanSayfa}
                 </td>
@@ -2490,7 +2807,7 @@ function ReportSection({
             {rows.length === 0 && (
               <tr>
                 <td
-                  colSpan={7}
+                  colSpan={8}
                   className="px-3 py-8 text-center text-slate-400 text-sm"
                 >
                   Gösterilecek rapor kaydı bulunamadı.
