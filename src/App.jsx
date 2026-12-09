@@ -5,7 +5,6 @@ import {
   getDocs,
   addDoc,
   updateDoc,
-  deleteDoc,
   onSnapshot,
   query,
   where,
@@ -209,7 +208,7 @@ export default function App() {
   });
 
   // Rapor filtresi
-  const [reportPeriod, setReportPeriod] = useState("all"); // all | month | week
+  const [reportPeriod, setReportPeriod] = useState("all");
 
   const showToast = (message, type = "success") => {
     setToast({ message, type });
@@ -284,7 +283,6 @@ export default function App() {
     };
   }, []);
 
-  // Öğretmen seçilince varsayılan şubeyi doldur
   useEffect(() => {
     if (currentUser?.role === "teacher" && !studentForm.id) {
       setStudentForm((prev) => ({
@@ -302,10 +300,33 @@ export default function App() {
 
     try {
       const cleanUser = loginUsername.trim().toLowerCase();
-      const found = users.find(
+      const cleanPass = loginPassword;
+
+      const usersRef = collection(db, COLS.USERS);
+      let snap = await getDocs(usersRef);
+
+      if (snap.empty) {
+        await addDoc(usersRef, {
+          fullName: "Sistem Yöneticisi",
+          username: "admin",
+          password: "123",
+          role: "admin",
+          schoolId: null,
+          branch: "",
+          isActive: true,
+          loginCount: 0,
+          lastLoginAt: null,
+          mustChangePassword: false,
+          createdAt: new Date().toISOString(),
+        });
+        snap = await getDocs(usersRef);
+      }
+
+      const freshUsers = snap.docs.map((d) => ({ id: d.id, ...d.data() }));
+      const found = freshUsers.find(
         (u) =>
-          (u.username || "").toLowerCase() === cleanUser &&
-          u.password === loginPassword
+          (u.username || "").trim().toLowerCase() === cleanUser &&
+          String(u.password) === String(cleanPass)
       );
 
       if (!found) {
@@ -342,6 +363,7 @@ export default function App() {
         lastLoginAt: nowIso,
       };
 
+      setUsers(freshUsers);
       setCurrentUser(loggedUser);
       setActiveTab("dashboard");
       setLoginUsername("");
@@ -406,13 +428,19 @@ export default function App() {
   // Admin: Okul + Okul Müdürü kaydet/güncelle
   const handleSaveSchool = async (e) => {
     e.preventDefault();
-    if (!schoolForm.name.trim() || !schoolForm.principalName.trim() || !schoolForm.principalUsername.trim()) {
+    if (
+      !schoolForm.name.trim() ||
+      !schoolForm.principalName.trim() ||
+      !schoolForm.principalUsername.trim()
+    ) {
       showToast("Okul adı, müdür adı ve kullanıcı adı zorunludur.", "error");
       return;
     }
 
     try {
-      const cleanPrincipalUser = schoolForm.principalUsername.trim().toLowerCase();
+      const cleanPrincipalUser = schoolForm.principalUsername
+        .trim()
+        .toLowerCase();
       const duplicateUser = users.find(
         (u) =>
           (u.username || "").toLowerCase() === cleanPrincipalUser &&
@@ -628,7 +656,7 @@ export default function App() {
     }
   };
 
-  // Öğrenci: Okuma kaydı ekle/düzenle
+  // Öğrenci okuma kayıtları ve kümülatif hesaplamalar
   const myReadings = useMemo(() => {
     if (!currentUser || currentUser.role !== "student") return [];
     return readings
@@ -636,7 +664,6 @@ export default function App() {
       .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
   }, [readings, currentUser]);
 
-  // Aktif kitap özeti
   const activeBookInfo = useMemo(() => {
     if (myReadings.length === 0) return null;
     const byBook = {};
@@ -664,6 +691,29 @@ export default function App() {
     return unfinished || null;
   }, [myReadings]);
 
+  const previousPagesRead = useMemo(() => {
+    if (!currentUser || currentUser.role !== "student") return 0;
+    const targetBook = readingForm.bookTitle.trim().toLowerCase();
+    if (!targetBook) return 0;
+    return readings
+      .filter(
+        (r) =>
+          r.studentId === currentUser.id &&
+          r.id !== readingForm.id &&
+          (r.bookTitle || "").trim().toLowerCase() === targetBook
+      )
+      .reduce((sum, r) => sum + (Number(r.pagesReadToday) || 0), 0);
+  }, [readings, currentUser, readingForm.id, readingForm.bookTitle]);
+
+  const totalBookPages = Number(readingForm.totalPages) || 0;
+  const todayPagesInput = Number(readingForm.pagesReadToday) || 0;
+  const remainingBookPages =
+    totalBookPages > 0 ? Math.max(totalBookPages - previousPagesRead, 0) : 0;
+  const willCompleteBook =
+    totalBookPages > 0 &&
+    todayPagesInput > 0 &&
+    previousPagesRead + todayPagesInput >= totalBookPages;
+
   const handleSaveReading = async (e) => {
     e.preventDefault();
     if (!currentUser || currentUser.role !== "student") return;
@@ -680,17 +730,32 @@ export default function App() {
       return;
     }
 
-    try {
-      const prevPagesForBook = readings
-        .filter(
-          (r) =>
-            r.studentId === currentUser.id &&
-            r.id !== readingForm.id &&
-            (r.bookTitle || "").trim().toLowerCase() ===
-              readingForm.bookTitle.trim().toLowerCase()
-        )
-        .reduce((sum, r) => sum + (Number(r.pagesReadToday) || 0), 0);
+    const prevPagesForBook = readings
+      .filter(
+        (r) =>
+          r.studentId === currentUser.id &&
+          r.id !== readingForm.id &&
+          (r.bookTitle || "").trim().toLowerCase() ===
+            readingForm.bookTitle.trim().toLowerCase()
+      )
+      .reduce((sum, r) => sum + (Number(r.pagesReadToday) || 0), 0);
 
+    const remainingPages = Math.max(totalPages - prevPagesForBook, 0);
+
+    if (prevPagesForBook >= totalPages && remainingPages === 0) {
+      showToast("Bu kitabın tüm sayfaları zaten tamamlanmış.", "error");
+      return;
+    }
+
+    if (pagesReadToday > remainingPages) {
+      showToast(
+        `Bu kitapta kalan sayfa ${remainingPages}. En fazla ${remainingPages} sayfa girebilirsin.`,
+        "error"
+      );
+      return;
+    }
+
+    try {
       const cumulativePages = prevPagesForBook + pagesReadToday;
       const isCompleted = cumulativePages >= totalPages;
 
@@ -769,7 +834,9 @@ export default function App() {
         await batch.commit();
         showToast("Kullanıcı kaydı silindi.");
       } else if (type === "reading") {
-        await deleteDoc(doc(db, COLS.READINGS, item.id));
+        const batch = writeBatch(db);
+        batch.delete(doc(db, COLS.READINGS, item.id));
+        await batch.commit();
         showToast("Okuma kaydı silindi.");
       }
     } catch (err) {
@@ -779,7 +846,6 @@ export default function App() {
     }
   };
 
-  // Dönem filtrelenmiş okuma kayıtları ve giriş logları
   const filteredReadings = useMemo(() => {
     if (reportPeriod === "all") return readings;
     const now = new Date();
@@ -856,14 +922,16 @@ export default function App() {
 
             <button
               type="submit"
-              disabled={loginLoading || !dbReady}
+              disabled={loginLoading}
               className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 disabled:bg-indigo-300 text-white font-semibold text-sm transition cursor-pointer"
             >
               {loginLoading ? "Giriş yapılıyor..." : "Sisteme Giriş Yap"}
             </button>
 
             <div className="pt-3 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between">
-              <span>İlk Yönetici: <strong>admin</strong> / <strong>123</strong></span>
+              <span>
+                İlk Yönetici: <strong>admin</strong> / <strong>123</strong>
+              </span>
               <span className="inline-flex items-center gap-1 text-emerald-600 font-medium">
                 <span className="w-2 h-2 rounded-full bg-emerald-500" />
                 {dbReady ? "Firestore Bağlı" : "Bağlanıyor..."}
@@ -875,13 +943,9 @@ export default function App() {
     );
   }
 
-  // Rol bazlı veriler
   const currentSchool = schools.find((s) => s.id === currentUser.schoolId);
   const schoolTeachers = users.filter(
     (u) => u.role === "teacher" && u.schoolId === currentUser.schoolId
-  );
-  const schoolStudents = users.filter(
-    (u) => u.role === "student" && u.schoolId === currentUser.schoolId
   );
   const myStudents = users.filter(
     (u) =>
@@ -894,19 +958,17 @@ export default function App() {
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
-      {/* Bildirim Toast */}
       {toast && (
         <div
           className={`fixed bottom-5 right-5 z-50 px-4 py-3 rounded-xl shadow-lg text-white text-sm font-medium flex items-center gap-2 ${
             toast.type === "error" ? "bg-red-600" : "bg-emerald-600"
           }`}
         >
-          <CheckCircle2 className="w-4 h-4" />
+          <CheckCircle2 className="w-4 h-4 shrink-0" />
           <span>{toast.message}</span>
         </div>
       )}
 
-      {/* Üst Menü */}
       <header className="bg-white border-b border-slate-200 sticky top-0 z-30 print:hidden">
         <div className="max-w-7xl mx-auto px-4 h-16 flex items-center justify-between gap-3">
           <div className="flex items-center gap-3">
@@ -935,7 +997,9 @@ export default function App() {
           <div className="flex items-center gap-2">
             <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-100 text-xs text-slate-600">
               <Clock className="w-3.5 h-3.5 text-indigo-600" />
-              <span>Giriş: <strong>{currentUser.loginCount || 1}</strong></span>
+              <span>
+                Giriş: <strong>{currentUser.loginCount || 1}</strong>
+              </span>
             </div>
 
             <button
@@ -962,7 +1026,6 @@ export default function App() {
           </div>
         </div>
 
-        {/* Sekme Çubuğu */}
         <div className="max-w-7xl mx-auto px-4 flex gap-2 border-t border-slate-100">
           <button
             onClick={() => setActiveTab("dashboard")}
@@ -990,17 +1053,17 @@ export default function App() {
         </div>
       </header>
 
-      {/* Ana İçerik */}
       <main className="max-w-7xl mx-auto px-4 py-6 space-y-6">
         {/* ================= ADMIN PANELİ ================= */}
         {currentUser.role === "admin" && activeTab === "dashboard" && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Okul + Müdür Formu */}
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm h-fit">
               <div className="flex items-center justify-between mb-4">
                 <h2 className="font-bold text-base flex items-center gap-2">
                   <School className="w-5 h-5 text-indigo-600" />
-                  <span>{schoolForm.id ? "Okul & Müdür Düzenle" : "Yeni Okul Ekle"}</span>
+                  <span>
+                    {schoolForm.id ? "Okul & Müdür Düzenle" : "Yeni Okul Ekle"}
+                  </span>
                 </h2>
                 {schoolForm.id && (
                   <button
@@ -1138,12 +1201,13 @@ export default function App() {
                   className="w-full py-2.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold flex items-center justify-center gap-1.5 cursor-pointer"
                 >
                   <Plus className="w-4 h-4" />
-                  <span>{schoolForm.id ? "Değişiklikleri Kaydet" : "Okul Ekle"}</span>
+                  <span>
+                    {schoolForm.id ? "Değişiklikleri Kaydet" : "Okul Ekle"}
+                  </span>
                 </button>
               </form>
             </div>
 
-            {/* Okullar ve Giriş Sayıları */}
             <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
               <h2 className="font-bold text-base mb-4">
                 Kayıtlı Okullar, Müdürler ve Sistem Giriş Sayıları
@@ -1156,13 +1220,16 @@ export default function App() {
                       <th className="px-3 py-2.5">Müdür & Giriş</th>
                       <th className="px-3 py-2.5">Öğretmen / Öğrenci</th>
                       <th className="px-3 py-2.5">Okunan Sayfa</th>
-                      <th className="px-3 py-2.5 rounded-r-xl text-right">İşlem</th>
+                      <th className="px-3 py-2.5 rounded-r-xl text-right">
+                        İşlem
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
                     {schools.map((school) => {
                       const principal = users.find(
-                        (u) => u.schoolId === school.id && u.role === "school_admin"
+                        (u) =>
+                          u.schoolId === school.id && u.role === "school_admin"
                       );
                       const tCount = users.filter(
                         (u) => u.schoolId === school.id && u.role === "teacher"
@@ -1172,7 +1239,10 @@ export default function App() {
                       ).length;
                       const pageSum = readings
                         .filter((r) => r.schoolId === school.id)
-                        .reduce((acc, r) => acc + (Number(r.pagesReadToday) || 0), 0);
+                        .reduce(
+                          (acc, r) => acc + (Number(r.pagesReadToday) || 0),
+                          0
+                        );
 
                       return (
                         <tr key={school.id} className="hover:bg-slate-50/70">
@@ -1186,8 +1256,9 @@ export default function App() {
                               )}
                             </div>
                             <div className="text-xs text-slate-500">
-                              {[school.district, school.city].filter(Boolean).join(" / ") ||
-                                "-"}
+                              {[school.district, school.city]
+                                .filter(Boolean)
+                                .join(" / ") || "-"}
                             </div>
                           </td>
                           <td className="px-3 py-3">
@@ -1205,12 +1276,18 @@ export default function App() {
                                 </div>
                               </div>
                             ) : (
-                              <span className="text-xs text-slate-400">Müdür yok</span>
+                              <span className="text-xs text-slate-400">
+                                Müdür yok
+                              </span>
                             )}
                           </td>
                           <td className="px-3 py-3 text-xs">
-                            <div>Öğretmen: <strong>{tCount}</strong></div>
-                            <div>Öğrenci: <strong>{sCount}</strong></div>
+                            <div>
+                              Öğretmen: <strong>{tCount}</strong>
+                            </div>
+                            <div>
+                              Öğrenci: <strong>{sCount}</strong>
+                            </div>
                           </td>
                           <td className="px-3 py-3 font-bold text-indigo-600">
                             {pageSum.toLocaleString("tr-TR")}
@@ -1244,7 +1321,8 @@ export default function App() {
                           colSpan={5}
                           className="px-3 py-8 text-center text-slate-400 text-sm"
                         >
-                          Henüz okul eklenmemiş. Sol panelden ilk okulu ekleyebilirsin.
+                          Henüz okul eklenmemiş. Sol panelden ilk okulu
+                          ekleyebilirsin.
                         </td>
                       </tr>
                     )}
@@ -1262,7 +1340,11 @@ export default function App() {
               <div className="flex items-center justify-between mb-4">
                 <h2 className="font-bold text-base flex items-center gap-2">
                   <UserCheck className="w-5 h-5 text-emerald-600" />
-                  <span>{teacherForm.id ? "Öğretmen Düzenle" : "Görevli Öğretmen Ekle"}</span>
+                  <span>
+                    {teacherForm.id
+                      ? "Öğretmen Düzenle"
+                      : "Görevli Öğretmen Ekle"}
+                  </span>
                 </h2>
                 {teacherForm.id && (
                   <button
@@ -1393,7 +1475,9 @@ export default function App() {
                       <th className="px-3 py-2.5">Şube</th>
                       <th className="px-3 py-2.5">Giriş Sayısı</th>
                       <th className="px-3 py-2.5">Son Giriş</th>
-                      <th className="px-3 py-2.5 rounded-r-xl text-right">İşlem</th>
+                      <th className="px-3 py-2.5 rounded-r-xl text-right">
+                        İşlem
+                      </th>
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-slate-100">
@@ -1414,9 +1498,13 @@ export default function App() {
                                 </span>
                               )}
                             </div>
-                            <div className="text-xs text-slate-500">@{t.username}</div>
+                            <div className="text-xs text-slate-500">
+                              @{t.username}
+                            </div>
                           </td>
-                          <td className="px-3 py-3 font-medium">{t.branch || "-"}</td>
+                          <td className="px-3 py-3 font-medium">
+                            {t.branch || "-"}
+                          </td>
                           <td className="px-3 py-3">
                             <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 font-bold text-xs">
                               {t.loginCount || 0} giriş
@@ -1478,7 +1566,9 @@ export default function App() {
               <div className="flex items-center justify-between mb-4">
                 <h2 className="font-bold text-base flex items-center gap-2">
                   <GraduationCap className="w-5 h-5 text-amber-600" />
-                  <span>{studentForm.id ? "Öğrenci Düzenle" : "Sınıfa Öğrenci Ekle"}</span>
+                  <span>
+                    {studentForm.id ? "Öğrenci Düzenle" : "Sınıfa Öğrenci Ekle"}
+                  </span>
                 </h2>
                 {studentForm.id && (
                   <button
@@ -1585,7 +1675,6 @@ export default function App() {
             </div>
 
             <div className="lg:col-span-2 space-y-6">
-              {/* Öğrenci Giriş & Okuma Tablosu */}
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                   <h2 className="font-bold text-base">
@@ -1620,7 +1709,9 @@ export default function App() {
                         <th className="px-3 py-2.5">Giriş Sayısı</th>
                         <th className="px-3 py-2.5">Okunan Sayfa</th>
                         <th className="px-3 py-2.5">Son Giriş</th>
-                        <th className="px-3 py-2.5 rounded-r-xl text-right">İşlem</th>
+                        <th className="px-3 py-2.5 rounded-r-xl text-right">
+                          İşlem
+                        </th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-slate-100">
@@ -1697,7 +1788,6 @@ export default function App() {
                 </div>
               </div>
 
-              {/* Son Okuma & Yorumlar */}
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
                 <h3 className="font-bold text-base mb-3">
                   Öğrenci Okuma Kayıtları & Kitap Yorumları
@@ -1726,9 +1816,13 @@ export default function App() {
                             </span>
                           </div>
                           <div className="text-xs text-slate-600 mt-0.5">
-                            Tarih: <strong>{r.date || formatDateOnly(r.createdAt)}</strong> •
-                            Bugün okunan: <strong>{r.pagesReadToday} sayfa</strong> /
-                            Toplam: {r.totalPages} sayfa
+                            Tarih:{" "}
+                            <strong>
+                              {r.date || formatDateOnly(r.createdAt)}
+                            </strong>{" "}
+                            • Bugün okunan:{" "}
+                            <strong>{r.pagesReadToday} sayfa</strong> / Toplam:{" "}
+                            {r.totalPages} sayfa
                           </div>
                           {r.comment && (
                             <p className="text-xs italic text-slate-700 mt-1.5 bg-white p-2 rounded-lg border border-slate-200">
@@ -1756,12 +1850,13 @@ export default function App() {
         {/* ================= ÖĞRENCİ PANELİ ================= */}
         {currentUser.role === "student" && activeTab === "dashboard" && (
           <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
-            {/* Okuma Giriş Kartı */}
             <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm h-fit">
               <h2 className="font-bold text-base mb-3 flex items-center gap-2">
                 <BookOpen className="w-5 h-5 text-indigo-600" />
                 <span>
-                  {readingForm.id ? "Okuma Kaydını Düzenle" : "Bugünkü Okumamı Ekle"}
+                  {readingForm.id
+                    ? "Okuma Kaydını Düzenle"
+                    : "Bugünkü Okumamı Ekle"}
                 </span>
               </h2>
 
@@ -1772,7 +1867,13 @@ export default function App() {
                       Devam Eden Kitap: {activeBookInfo.bookTitle}
                     </div>
                     <div className="text-indigo-700">
-                      {activeBookInfo.readSoFar} / {activeBookInfo.totalPages} sayfa okundu
+                      {activeBookInfo.readSoFar} / {activeBookInfo.totalPages}{" "}
+                      sayfa okundu (Kalan:{" "}
+                      {Math.max(
+                        activeBookInfo.totalPages - activeBookInfo.readSoFar,
+                        0
+                      )}
+                      )
                     </div>
                   </div>
                   <button
@@ -1840,7 +1941,7 @@ export default function App() {
                           totalPages: e.target.value,
                         })
                       }
-                      placeholder="örn: 160"
+                      placeholder="örn: 200"
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                       required
                     />
@@ -1859,12 +1960,27 @@ export default function App() {
                           pagesReadToday: e.target.value,
                         })
                       }
-                      placeholder="örn: 25"
+                      placeholder="örn: 20"
                       className="w-full px-3 py-2 rounded-xl border border-slate-300 text-sm"
                       required
                     />
                   </div>
                 </div>
+
+                {totalBookPages > 0 && readingForm.bookTitle.trim() && (
+                  <div className="text-[11px] text-slate-500 bg-slate-50 px-3 py-2 rounded-xl border border-slate-100">
+                    Daha önce okunan: <strong>{previousPagesRead}</strong> • Kalan
+                    sayfa: <strong>{remainingBookPages}</strong>
+                  </div>
+                )}
+
+                {totalBookPages > 0 && todayPagesInput > remainingBookPages && (
+                  <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-xs text-red-700">
+                    Bu kitapta kalan sayfa <strong>{remainingBookPages}</strong>.
+                    En fazla <strong>{remainingBookPages}</strong> sayfa
+                    girebilirsin.
+                  </div>
+                )}
 
                 <div>
                   <label className="block text-xs font-medium text-slate-600 mb-1">
@@ -1880,45 +1996,42 @@ export default function App() {
                   />
                 </div>
 
-                {/* Kitap bitince yorum & puan */}
-                {Number(readingForm.totalPages) > 0 &&
-                  Number(readingForm.pagesReadToday) >=
-                    Number(readingForm.totalPages) && (
-                    <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
-                      <div className="text-xs font-semibold text-amber-900 flex items-center gap-1">
-                        <Star className="w-4 h-4 text-amber-500 fill-amber-500" />
-                        <span>Kitabı Tamamladın! Kısa Yorumunu Bırak</span>
-                      </div>
-                      <select
-                        value={readingForm.rating}
-                        onChange={(e) =>
-                          setReadingForm({
-                            ...readingForm,
-                            rating: Number(e.target.value),
-                          })
-                        }
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs"
-                      >
-                        <option value={5}>5 Yıldız — Harikaydı</option>
-                        <option value={4}>4 Yıldız — Çok Güzeldi</option>
-                        <option value={3}>3 Yıldız — Fena Değildi</option>
-                        <option value={2}>2 Yıldız — Pek Benlik Değildi</option>
-                        <option value={1}>1 Yıldız — Beğenmedim</option>
-                      </select>
-                      <textarea
-                        rows={2}
-                        value={readingForm.comment}
-                        onChange={(e) =>
-                          setReadingForm({
-                            ...readingForm,
-                            comment: e.target.value,
-                          })
-                        }
-                        placeholder="Bu kitap sana ne düşündürdü?"
-                        className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs"
-                      />
+                {willCompleteBook && (
+                  <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
+                    <div className="text-xs font-semibold text-amber-900 flex items-center gap-1">
+                      <Star className="w-4 h-4 text-amber-500 fill-amber-500" />
+                      <span>Kitabı Tamamladın! Kısa Yorumunu Bırak</span>
                     </div>
-                  )}
+                    <select
+                      value={readingForm.rating}
+                      onChange={(e) =>
+                        setReadingForm({
+                          ...readingForm,
+                          rating: Number(e.target.value),
+                        })
+                      }
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs"
+                    >
+                      <option value={5}>5 Yıldız — Harikaydı</option>
+                      <option value={4}>4 Yıldız — Çok Güzeldi</option>
+                      <option value={3}>3 Yıldız — Fena Değildi</option>
+                      <option value={2}>2 Yıldız — Pek Benlik Değildi</option>
+                      <option value={1}>1 Yıldız — Beğenmedim</option>
+                    </select>
+                    <textarea
+                      rows={2}
+                      value={readingForm.comment}
+                      onChange={(e) =>
+                        setReadingForm({
+                          ...readingForm,
+                          comment: e.target.value,
+                        })
+                      }
+                      placeholder="Bu kitap sana ne düşündürdü?"
+                      className="w-full px-2.5 py-1.5 rounded-lg border border-amber-300 bg-white text-xs"
+                    />
+                  </div>
+                )}
 
                 <div className="flex gap-2">
                   <button
@@ -1951,7 +2064,6 @@ export default function App() {
               </form>
             </div>
 
-            {/* Öğrenci Geçmişi */}
             <div className="lg:col-span-2 bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
               <h2 className="font-bold text-base mb-4">Okuma Geçmişim</h2>
               <div className="space-y-3">
@@ -1968,8 +2080,9 @@ export default function App() {
                         </span>
                       </div>
                       <div className="text-xs text-slate-600 mt-0.5">
-                        Tarih: <strong>{r.date || formatDateOnly(r.createdAt)}</strong> •
-                        Bugün okunan:{" "}
+                        Tarih:{" "}
+                        <strong>{r.date || formatDateOnly(r.createdAt)}</strong>{" "}
+                        • Bugün okunan:{" "}
                         <strong className="text-indigo-700">
                           {r.pagesReadToday} sayfa
                         </strong>{" "}
@@ -1977,7 +2090,7 @@ export default function App() {
                       </div>
                       {r.comment && (
                         <p className="text-xs text-slate-700 mt-1.5 bg-white p-2 rounded-lg border border-slate-200">
-                          “{r.comment}”
+                          “{r.comment}” {r.rating ? `(${r.rating}/5 ★)` : ""}
                         </p>
                       )}
                     </div>
@@ -2012,7 +2125,8 @@ export default function App() {
                 ))}
                 {myReadings.length === 0 && (
                   <p className="text-sm text-slate-400 text-center py-8">
-                    Henüz okuma kaydı girmedin. Sol taraftan ilk okumayı ekleyebilirsin!
+                    Henüz okuma kaydı girmedin. Sol taraftan ilk okumayı
+                    ekleyebilirsin!
                   </p>
                 )}
               </div>
@@ -2169,10 +2283,12 @@ function ReportSection({
     0
   );
 
-  // Öğrenci kendi raporu
   if (currentUser.role === "student") {
     const mine = readings.filter((r) => r.studentId === currentUser.id);
-    const myPages = mine.reduce((s, r) => s + (Number(r.pagesReadToday) || 0), 0);
+    const myPages = mine.reduce(
+      (s, r) => s + (Number(r.pagesReadToday) || 0),
+      0
+    );
     const completedBooks = mine.filter((r) => r.isCompleted);
     const streak = calculateStreak(mine);
 
@@ -2219,7 +2335,11 @@ function ReportSection({
 
         <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
           <StatCard label="Okunan Sayfa" value={myPages} icon={BookOpen} />
-          <StatCard label="Biten Kitap" value={completedBooks.length} icon={Award} />
+          <StatCard
+            label="Biten Kitap"
+            value={completedBooks.length}
+            icon={Award}
+          />
           <StatCard label="Okuma Serisi" value={`${streak} Gün`} icon={Flame} />
           <StatCard
             label="Sınıf Sıram / Giriş"
@@ -2233,7 +2353,6 @@ function ReportSection({
     );
   }
 
-  // Admin, Okul Yöneticisi ve Öğretmen için kullanıcı giriş & okuma tablosu
   const visibleUsers = users.filter((u) => {
     if (u.role === "admin") return false;
     if (currentUser.role === "admin") return true;
@@ -2280,7 +2399,8 @@ function ReportSection({
             Sistem Giriş Sayıları & Okuma Raporu
           </h2>
           <p className="text-xs text-slate-500">
-            Kullanıcıların kaç kere sisteme girdiği, son giriş zamanları ve okuma verileri
+            Kullanıcıların kaç kere sisteme girdiği, son giriş zamanları ve
+            okuma verileri
           </p>
         </div>
 
@@ -2362,7 +2482,9 @@ function ReportSection({
                 <td className="px-3 py-3 font-bold text-emerald-700">
                   {r.OkunanSayfa}
                 </td>
-                <td className="px-3 py-3 text-xs text-slate-600">{r.SonGiris}</td>
+                <td className="px-3 py-3 text-xs text-slate-600">
+                  {r.SonGiris}
+                </td>
               </tr>
             ))}
             {rows.length === 0 && (
