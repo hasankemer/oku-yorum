@@ -30,7 +30,6 @@ import {
   Award,
   CheckCircle2,
   Clock,
-  ShieldCheck,
   UserCheck,
   GraduationCap,
   AlertTriangle,
@@ -41,6 +40,7 @@ import {
   Sparkles,
   Info,
   Trophy,
+  CalendarRange,
 } from "lucide-react";
 
 const COLS = {
@@ -70,6 +70,21 @@ const COMPANION_OPTIONS = [
   "Öğretmenim / Arkadaşımla",
 ];
 
+const MONTHS_TR = [
+  { code: "01", label: "Ocak" },
+  { code: "02", label: "Şubat" },
+  { code: "03", label: "Mart" },
+  { code: "04", label: "Nisan" },
+  { code: "05", label: "Mayıs" },
+  { code: "06", label: "Haziran" },
+  { code: "07", label: "Temmuz" },
+  { code: "08", label: "Ağustos" },
+  { code: "09", label: "Eylül" },
+  { code: "10", label: "Ekim" },
+  { code: "11", label: "Kasım" },
+  { code: "12", label: "Aralık" },
+];
+
 function formatDateTime(iso) {
   if (!iso) return "Henüz girmedi";
   try {
@@ -92,6 +107,24 @@ function formatDateOnly(iso) {
 
 function getTodayStr() {
   return new Date().toISOString().slice(0, 10);
+}
+
+function getReadingDateStr(r) {
+  return formatDateOnly(r?.date || r?.createdAt);
+}
+
+function filterReadingsByPeriod(list, { year = "all", month = "all" } = {}) {
+  const arr = Array.isArray(list) ? list : [];
+  return arr.filter((r) => {
+    const dStr = getReadingDateStr(r);
+    if (!dStr || dStr === "-") return false;
+    const [rYear, rMonth] = dStr.split("-");
+    if (year && year !== "all" && rYear !== String(year)) return false;
+    if (month && month !== "all" && rMonth !== String(month).padStart(2, "0")) {
+      return false;
+    }
+    return true;
+  });
 }
 
 function calculateStreak(userReadings) {
@@ -168,8 +201,13 @@ function getFamilyEntriesFromReading(r) {
   return [];
 }
 
-function calculateScoreBreakdown(userReadings) {
-  const list = Array.isArray(userReadings) ? userReadings : [];
+function calculateScoreBreakdown(
+  userReadings,
+  { year = "all", month = "all" } = {}
+) {
+  const allList = Array.isArray(userReadings) ? userReadings : [];
+  const list = filterReadingsByPeriod(allList, { year, month });
+
   const childPages = list.reduce(
     (s, r) => s + (Number(r.pagesReadToday) || 0),
     0
@@ -481,8 +519,14 @@ export default function App() {
     comment: "",
   });
 
-  // Rapor filtresi
-  const [reportPeriod, setReportPeriod] = useState("all");
+  // Rapor dönemi: Genel ("all"), Yıl ("2026" vb.), Ay ("01".."12")
+  const [reportScope, setReportScope] = useState("general");
+  const [selectedYear, setSelectedYear] = useState(() =>
+    String(new Date().getFullYear())
+  );
+  const [selectedMonth, setSelectedMonth] = useState(() =>
+    String(new Date().getMonth() + 1).padStart(2, "0")
+  );
 
   // Yedekle / Geri Yükle durumu
   const [restoreBusy, setRestoreBusy] = useState(false);
@@ -568,6 +612,16 @@ export default function App() {
       }));
     }
   }, [currentUser]);
+
+  const availableYears = useMemo(() => {
+    const years = new Set([String(new Date().getFullYear())]);
+    for (const r of readings) {
+      const d = getReadingDateStr(r);
+      const y = d?.split("-")?.[0];
+      if (y && /^\d{4}$/.test(y)) years.add(y);
+    }
+    return Array.from(years).sort((a, b) => (a > b ? -1 : 1));
+  }, [readings]);
 
   const handleLogin = async (e) => {
     e.preventDefault();
@@ -936,7 +990,10 @@ export default function App() {
       .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
   }, [readings, currentUser]);
 
-  const myScore = useMemo(() => calculateScoreBreakdown(myReadings), [myReadings]);
+  const myGeneralScore = useMemo(
+    () => calculateScoreBreakdown(myReadings),
+    [myReadings]
+  );
 
   const activeBookInfo = useMemo(() => {
     if (myReadings.length === 0) return null;
@@ -1371,29 +1428,6 @@ export default function App() {
     }
   };
 
-  const filteredReadings = useMemo(() => {
-    if (reportPeriod === "all") return readings;
-    const now = new Date();
-    const cutoff = new Date();
-    if (reportPeriod === "week") cutoff.setDate(now.getDate() - 7);
-    if (reportPeriod === "month") cutoff.setDate(now.getDate() - 30);
-
-    return readings.filter((r) => {
-      const d = new Date(r.date ? r.date + "T12:00:00" : r.createdAt);
-      return d >= cutoff;
-    });
-  }, [readings, reportPeriod]);
-
-  const filteredLogs = useMemo(() => {
-    if (reportPeriod === "all") return loginLogs;
-    const now = new Date();
-    const cutoff = new Date();
-    if (reportPeriod === "week") cutoff.setDate(now.getDate() - 7);
-    if (reportPeriod === "month") cutoff.setDate(now.getDate() - 30);
-
-    return loginLogs.filter((l) => new Date(l.loggedAt) >= cutoff);
-  }, [loginLogs, reportPeriod]);
-
   if (!currentUser) {
     return (
       <div className="min-h-screen bg-gradient-to-br from-slate-900 via-indigo-950 to-slate-900 flex items-center justify-center p-4">
@@ -1545,7 +1579,7 @@ export default function App() {
             {currentUser.role === "student" && (
               <div className="hidden sm:flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 font-semibold">
                 <Trophy className="w-3.5 h-3.5 text-amber-600" />
-                <span>Puan: {myScore.totalScore}</span>
+                <span>Genel Puan: {myGeneralScore.totalScore}</span>
               </div>
             )}
 
@@ -1602,7 +1636,7 @@ export default function App() {
             }`}
           >
             <BarChart3 className="w-4 h-4" />
-            <span>Raporlar & Giriş Analizi</span>
+            <span>Raporlar & Puanlar</span>
           </button>
 
           <button
@@ -2261,7 +2295,7 @@ export default function App() {
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
                 <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
                   <h2 className="font-bold text-base">
-                    Sınıf Öğrencileri — Puan, Giriş & Okuma Durumu
+                    Sınıf Öğrencileri — Genel Puan, Giriş & Okuma Durumu
                   </h2>
                   <div className="flex gap-1.5">
                     {[
@@ -2289,7 +2323,7 @@ export default function App() {
                     <thead className="text-xs uppercase bg-slate-50 text-slate-600">
                       <tr>
                         <th className="px-3 py-2.5 rounded-l-xl">Öğrenci</th>
-                        <th className="px-3 py-2.5">Toplam Puan</th>
+                        <th className="px-3 py-2.5">Genel Puan</th>
                         <th className="px-3 py-2.5">Okunan Sayfa</th>
                         <th className="px-3 py-2.5">Giriş</th>
                         <th className="px-3 py-2.5 rounded-r-xl text-right">
@@ -2638,7 +2672,6 @@ export default function App() {
                   />
                 </div>
 
-                {/* Kapsayıcı Okuma Arkadaşı & Çoklu Aile Bireyi Okuma Girişi */}
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
                   <label className="block text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                     <HeartHandshake className="w-4 h-4 text-indigo-600" />
@@ -2958,16 +2991,21 @@ export default function App() {
           </div>
         )}
 
-        {/* ================= RAPORLAR & GİRİŞ ANALİZİ ================= */}
+        {/* ================= RAPORLAR & PUANLAR (GENEL / YIL / AY) ================= */}
         {activeTab === "reports" && (
           <ReportSection
             currentUser={currentUser}
             schools={schools}
             users={users}
-            readings={filteredReadings}
-            loginLogs={filteredLogs}
-            reportPeriod={reportPeriod}
-            setReportPeriod={setReportPeriod}
+            allReadings={readings}
+            loginLogs={loginLogs}
+            availableYears={availableYears}
+            reportScope={reportScope}
+            setReportScope={setReportScope}
+            selectedYear={selectedYear}
+            setSelectedYear={setSelectedYear}
+            selectedMonth={selectedMonth}
+            setSelectedMonth={setSelectedMonth}
           />
         )}
 
@@ -3201,38 +3239,33 @@ function ScoringGuideSection() {
             </h2>
             <p className="text-xs text-slate-500">
               Çocuğun kendi emeğini ana belirleyici tutan, aile katılımını ise
-              destekleyici bonus olarak ekleyen adil puanlama kuralları
+              destekleyici bonus olarak ekleyen ve Genel / Yıl / Ay bazında
+              ayrışan puanlama kuralları
             </p>
           </div>
         </div>
       </div>
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3">
           <h3 className="font-bold text-base text-indigo-900 flex items-center gap-2">
             <Trophy className="w-5 h-5 text-indigo-600" />
-            <span>1. Çocuk Okuma Puanı (Ana Belirleyici)</span>
+            <span>1. Çocuk Okuma Puanı</span>
           </h3>
           <ul className="space-y-2 text-sm text-slate-700 list-disc pl-5">
             <li>
-              <strong>Okunan Sayfa:</strong> Her 1 okunan sayfa ={" "}
-              <strong>1 puan</strong>.
+              Her 1 okunan sayfa = <strong>1 puan</strong>.
             </li>
             <li>
-              <strong>Her Gün Okuma (Günlük Aktivite):</strong> Okuma yapılan her
-              farklı gün için <strong>+10 puan</strong> (aynı gün birden fazla
-              kayıt girilse bile günlük bonus günde 1 kez verilir).
+              Her farklı okuma günü = <strong>+10 puan</strong>.
             </li>
             <li>
-              <strong>Kitap Tamamlama:</strong> Bitirilen her kitap için{" "}
-              <strong>+30 puan</strong>.
+              Bitirilen her kitap = <strong>+30 puan</strong>.
             </li>
             <li>
-              <strong>Devamlılık (Seri) Bonusu:</strong> Ardışık günlerde okuma
-              sürdükçe <strong>3 gün = +15 puan</strong>,{" "}
-              <strong>7 gün = +40 puan</strong>,{" "}
-              <strong>14 gün ve üzeri = +50 puan</strong> (sonraki her 7 günde
-              +50 puan eklenir).
+              Seri bonusu: <strong>3 gün = +15</strong>,{" "}
+              <strong>7 gün = +40</strong>, <strong>14+ gün = +50</strong>{" "}
+              (sonraki her 7 günde +50).
             </li>
           </ul>
         </div>
@@ -3240,28 +3273,40 @@ function ScoringGuideSection() {
         <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3">
           <h3 className="font-bold text-base text-emerald-900 flex items-center gap-2">
             <HeartHandshake className="w-5 h-5 text-emerald-600" />
-            <span>2. Aile Katkı Puanı (Destekleyici Katman)</span>
+            <span>2. Aile Katkı Puanı</span>
           </h3>
           <ul className="space-y-2 text-sm text-slate-700 list-disc pl-5">
             <li>
-              <strong>Aile Sayfa Katkısı:</strong> Aile bireylerinin okuduğu her{" "}
-              <strong>4 sayfa = 1 puan</strong>.
+              Aile bireylerinin okuduğu her <strong>4 sayfa = 1 puan</strong>.
             </li>
             <li>
-              <strong>Katılan Kişi Bonusu:</strong> Okumaya katılan her farklı
-              aile yakını için <strong>+10 puan</strong> (en fazla{" "}
-              <strong>3 kişi / +30 puan</strong> ile sınırlandırılır).
+              Katılan her farklı aile yakını = <strong>+10 puan</strong> (en
+              fazla <strong>3 kişi / +30 puan</strong>).
             </li>
             <li>
-              <strong>Aile Katkı Tavanı (%30 Kuralı):</strong> Aile katkı
-              puanı, çocuğun kendi okumasından kazandığı puanın{" "}
-              <strong>%30'unu</strong> geçemez. Böylece çocuğun kendi emeği her
-              zaman belirleyici kalır.
+              Toplam aile katkısı, çocuğun puanının <strong>%30'unu</strong>{" "}
+              geçemez.
+            </li>
+          </ul>
+        </div>
+
+        <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-3">
+          <h3 className="font-bold text-base text-amber-900 flex items-center gap-2">
+            <CalendarRange className="w-5 h-5 text-amber-600" />
+            <span>3. Genel, Yıl ve Ay Puanı</span>
+          </h3>
+          <ul className="space-y-2 text-sm text-slate-700 list-disc pl-5">
+            <li>
+              <strong>Genel Puan:</strong> Sistemdeki tüm kayıtların toplam
+              puanıdır.
             </li>
             <li>
-              <strong>Eksik Hissettirmeyen Yapı:</strong> Aile katılımı yalnızca
-              destekleyici artı puandır; aile kaydı olmayan öğrencilerde hiçbir
-              şekilde eksiltme yapmaz.
+              <strong>Yıl Puanı:</strong> Seçilen yıla (örneğin 2026) ait
+              okumaların puanıdır.
+            </li>
+            <li>
+              <strong>Ay Puanı:</strong> Seçilen yıl içindeki her ayın (Ocak,
+              Şubat, Mart...) kendi okuma kayıtlarından hesaplanan puanıdır.
             </li>
           </ul>
         </div>
@@ -3274,33 +3319,68 @@ function ReportSection({
   currentUser,
   schools,
   users,
-  readings,
+  allReadings,
   loginLogs,
-  reportPeriod,
-  setReportPeriod,
+  availableYears,
+  reportScope,
+  setReportScope,
+  selectedYear,
+  setSelectedYear,
+  selectedMonth,
+  setSelectedMonth,
 }) {
-  const totalPages = readings.reduce(
-    (s, r) => s + (Number(r.pagesReadToday) || 0),
-    0
-  );
+  const activeFilter = useMemo(() => {
+    if (reportScope === "year") {
+      return { year: selectedYear, month: "all" };
+    }
+    if (reportScope === "month") {
+      return { year: selectedYear, month: selectedMonth };
+    }
+    return { year: "all", month: "all" };
+  }, [reportScope, selectedYear, selectedMonth]);
 
-  // ================= ÖĞRENCİ RAPORU, PUAN KARTI & SERİ NOTLARI =================
+  const activeMonthLabel =
+    MONTHS_TR.find((m) => m.code === selectedMonth)?.label || selectedMonth;
+
+  const activeScopeTitle =
+    reportScope === "general"
+      ? "Genel (Tüm Zamanlar)"
+      : reportScope === "year"
+      ? `${selectedYear} Yılı`
+      : `${selectedYear} / ${activeMonthLabel}`;
+
+  // ================= ÖĞRENCİ RAPORU: GENEL, YIL VE AY PUANLARI =================
   if (currentUser.role === "student") {
-    const mine = readings.filter((r) => r.studentId === currentUser.id);
-    const score = calculateScoreBreakdown(mine);
-    const myPages = score.childPages;
-    const streak = score.streak;
-    const bestStreak = calculateBestStreak(mine);
+    const mineAll = allReadings.filter((r) => r.studentId === currentUser.id);
+    const generalScore = calculateScoreBreakdown(mineAll);
+    const yearScore = calculateScoreBreakdown(mineAll, {
+      year: selectedYear,
+      month: "all",
+    });
+    const monthScore = calculateScoreBreakdown(mineAll, {
+      year: selectedYear,
+      month: selectedMonth,
+    });
+    const activeScore =
+      reportScope === "general"
+        ? generalScore
+        : reportScope === "year"
+        ? yearScore
+        : monthScore;
+
+    const myPages = activeScore.childPages;
+    const streak = calculateStreak(mineAll);
+    const bestStreak = calculateBestStreak(mineAll);
     const todayStr = getTodayStr();
-    const readToday = mine.some(
+    const readToday = mineAll.some(
       (r) => (r.date || formatDateOnly(r.createdAt)) === todayStr
     );
-    const familyShares = mine.filter(
+    const familyShares = mineAll.filter(
       (r) => getFamilyEntriesFromReading(r).length > 0
     );
 
     const bookMap = {};
-    for (const r of mine) {
+    for (const r of mineAll) {
       const key = `${(r.bookTitle || "").trim().toLowerCase()}__${(
         r.author || ""
       )
@@ -3339,8 +3419,8 @@ function ReportSection({
     );
     const ranked = classmates
       .map((c) => {
-        const cReadings = readings.filter((r) => r.studentId === c.id);
-        const cScore = calculateScoreBreakdown(cReadings);
+        const cReadings = allReadings.filter((r) => r.studentId === c.id);
+        const cScore = calculateScoreBreakdown(cReadings, activeFilter);
         return {
           id: c.id,
           fullName: c.fullName,
@@ -3355,11 +3435,15 @@ function ReportSection({
     const leaderPages = ranked.length > 0 ? ranked[0].pages : myPages;
     const gapToLeader = Math.max(leaderPages - myPages, 0);
 
-    const badges = getStudentBadges(myPages, completedBooks.length, streak);
+    const badges = getStudentBadges(
+      generalScore.childPages,
+      completedBooks.length,
+      streak
+    );
     const earnedCount = badges.filter((b) => b.earned).length;
 
     const feedbackList = getMotivationFeedback({
-      myPages,
+      myPages: generalScore.childPages,
       completedBooksCount: completedBooks.length,
       streak,
       bestStreak,
@@ -3369,28 +3453,68 @@ function ReportSection({
       readToday,
     });
 
+    const monthlyBreakdown12 = MONTHS_TR.map((m) => {
+      const mScore = calculateScoreBreakdown(mineAll, {
+        year: selectedYear,
+        month: m.code,
+      });
+      return {
+        ...m,
+        ...mScore,
+      };
+    });
+
     return (
       <div className="space-y-6">
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold">
-              Kişisel Okuma Karnem, Puan Dağılımı & Seri Notları
+              Puanlarım: Genel, {selectedYear} Yılı & Aylık Döküm
             </h2>
             <p className="text-xs text-slate-500">
-              Çocuk puanın, aile katkı puanın, serin, rozetlerin ve sana özel
-              kısa notlar
+              Aktif görünüm: <strong>{activeScopeTitle}</strong>
             </p>
           </div>
-          <div className="flex items-center gap-2 print:hidden">
+
+          <div className="flex flex-wrap items-center gap-2 print:hidden">
             <select
-              value={reportPeriod}
-              onChange={(e) => setReportPeriod(e.target.value)}
+              value={reportScope}
+              onChange={(e) => setReportScope(e.target.value)}
+              className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-medium"
+            >
+              <option value="general">Genel Puan (Tümü)</option>
+              <option value="year">Yıl Puanı ({selectedYear})</option>
+              <option value="month">
+                Ay Puanı ({activeMonthLabel} {selectedYear})
+              </option>
+            </select>
+
+            <select
+              value={selectedYear}
+              onChange={(e) => setSelectedYear(e.target.value)}
               className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs"
             >
-              <option value="all">Tüm Zamanlar</option>
-              <option value="month">Son 30 Gün</option>
-              <option value="week">Son 7 Gün</option>
+              {availableYears.map((y) => (
+                <option key={y} value={y}>
+                  {y}
+                </option>
+              ))}
             </select>
+
+            {reportScope === "month" && (
+              <select
+                value={selectedMonth}
+                onChange={(e) => setSelectedMonth(e.target.value)}
+                className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs"
+              >
+                {MONTHS_TR.map((m) => (
+                  <option key={m.code} value={m.code}>
+                    {m.label}
+                  </option>
+                ))}
+              </select>
+            )}
+
             <button
               onClick={() => window.print()}
               className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-medium flex items-center gap-1 cursor-pointer"
@@ -3401,51 +3525,94 @@ function ReportSection({
           </div>
         </div>
 
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-          <StatCard label="Toplam Puan" value={score.totalScore} icon={Trophy} />
-          <StatCard
-            label="Çocuk Puanı"
-            value={score.childScore}
-            icon={BookOpen}
-          />
-          <StatCard
-            label="Aile Katkı Puanı"
-            value={`+${score.familyScore}`}
-            icon={HeartHandshake}
-          />
-          <StatCard
-            label="Güncel Seri / Rekor"
-            value={`${streak}g / ${bestStreak}g`}
-            icon={Flame}
-          />
+        {/* Genel / Yıl / Ay Ana Puan Kartları */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+          <div className="bg-white p-4 rounded-2xl border border-indigo-200 shadow-sm">
+            <div className="text-xs text-slate-500">Genel Puan (Tüm Zamanlar)</div>
+            <div className="text-2xl font-bold text-indigo-700 mt-1">
+              {generalScore.totalScore} puan
+            </div>
+            <div className="text-[11px] text-slate-500 mt-1">
+              Çocuk: {generalScore.childScore} • Aile: +
+              {generalScore.familyScore}
+            </div>
+          </div>
+
+          <div className="bg-white p-4 rounded-2xl border border-emerald-200 shadow-sm">
+            <div className="text-xs text-slate-500">{selectedYear} Yılı Puanı</div>
+            <div className="text-2xl font-bold text-emerald-700 mt-1">
+              {yearScore.totalScore} puan
+            </div>
+            <div className="text-[11px] text-slate-500 mt-1">
+              Çocuk: {yearScore.childScore} • Aile: +{yearScore.familyScore}
+            </div>
+          </div>
+
+          <div className="bg-white p-4 rounded-2xl border border-amber-200 shadow-sm">
+            <div className="text-xs text-slate-500">
+              {activeMonthLabel} {selectedYear} Ay Puanı
+            </div>
+            <div className="text-2xl font-bold text-amber-700 mt-1">
+              {monthScore.totalScore} puan
+            </div>
+            <div className="text-[11px] text-slate-500 mt-1">
+              Çocuk: {monthScore.childScore} • Aile: +{monthScore.familyScore}
+            </div>
+          </div>
         </div>
 
-        <div className="bg-white p-4 rounded-2xl border border-slate-200 shadow-sm text-xs text-slate-600 flex flex-wrap gap-x-6 gap-y-1.5">
-          <span>
-            Sayfa: <strong>{score.childPages}</strong>
-          </span>
-          <span>
-            Günlük Seri Bonusu: <strong>+{score.dailyBonus}</strong> (
-            {score.uniqueDaysCount} gün)
-          </span>
-          <span>
-            Kitap Bitirme: <strong>+{score.completionBonus}</strong>
-          </span>
-          <span>
-            Seri Bonusu: <strong>+{score.streakBonus}</strong> ({streak} gün)
-          </span>
-          <span>
-            Aile Okuması: <strong>{score.familyPages} sayfa</strong> /{" "}
-            <strong>{score.familyMemberCount} yakın</strong> (Tavan:{" "}
-            {score.familyCap} puan)
-          </span>
-          <span>
-            Sınıf Sırası:{" "}
-            <strong>
-              {myRank || "-"} / {ranked.length || "-"}
-            </strong>{" "}
-            • Aile Kaydı: <strong>{familyShares.length}</strong>
-          </span>
+        {/* 12 Aylık (Ocak - Aralık) Puan Tablosu */}
+        <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
+          <div className="flex items-center justify-between mb-3">
+            <h3 className="font-bold text-base">
+              {selectedYear} Yılı Aylık Puan Tablosu (Ocak – Aralık)
+            </h3>
+            <span className="text-xs text-slate-500">
+              Bir aya tıklayarak o ayın puanını seçebilirsin
+            </span>
+          </div>
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-2.5">
+            {monthlyBreakdown12.map((m) => {
+              const isSelected =
+                reportScope === "month" && selectedMonth === m.code;
+              return (
+                <button
+                  key={m.code}
+                  type="button"
+                  onClick={() => {
+                    setReportScope("month");
+                    setSelectedMonth(m.code);
+                  }}
+                  className={`p-3 rounded-xl border text-left transition cursor-pointer ${
+                    isSelected
+                      ? "bg-indigo-600 text-white border-indigo-600 shadow-sm"
+                      : "bg-slate-50/70 hover:bg-indigo-50/60 border-slate-200/80 text-slate-800"
+                  }`}
+                >
+                  <div className="flex items-center justify-between text-xs font-semibold">
+                    <span>{m.label}</span>
+                    <span
+                      className={`text-[10px] ${
+                        isSelected ? "text-indigo-100" : "text-slate-400"
+                      }`}
+                    >
+                      {m.childPages} syf
+                    </span>
+                  </div>
+                  <div className="text-base font-bold mt-1">
+                    {m.totalScore} puan
+                  </div>
+                  <div
+                    className={`text-[10px] mt-0.5 ${
+                      isSelected ? "text-indigo-100" : "text-slate-500"
+                    }`}
+                  >
+                    Çocuk {m.childScore} + Aile {m.familyScore}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         <div className="bg-gradient-to-r from-indigo-50 via-white to-amber-50 p-5 rounded-2xl border border-indigo-100 shadow-sm">
@@ -3558,6 +3725,13 @@ function ReportSection({
                 </p>
               )}
             </div>
+            <div className="mt-3 pt-3 border-t border-slate-100 text-[11px] text-slate-500">
+              Aile katkılı kayıt sayısı: <strong>{familyShares.length}</strong>{" "}
+              • Seçili dönem sınıf sırası:{" "}
+              <strong>
+                {myRank || "-"} / {ranked.length || "-"}
+              </strong>
+            </div>
           </div>
         </div>
       </div>
@@ -3583,9 +3757,22 @@ function ReportSection({
 
   const rows = visibleUsers.map((u) => {
     const school = schools.find((s) => s.id === u.schoolId);
-    const periodLogins = loginLogs.filter((l) => l.userId === u.id).length;
-    const userReadings = readings.filter((r) => r.studentId === u.id);
-    const score = calculateScoreBreakdown(userReadings);
+    const userReadings = allReadings.filter((r) => r.studentId === u.id);
+    const generalScore = calculateScoreBreakdown(userReadings);
+    const yearScore = calculateScoreBreakdown(userReadings, {
+      year: selectedYear,
+      month: "all",
+    });
+    const monthScore = calculateScoreBreakdown(userReadings, {
+      year: selectedYear,
+      month: selectedMonth,
+    });
+    const activeScore =
+      reportScope === "general"
+        ? generalScore
+        : reportScope === "year"
+        ? yearScore
+        : monthScore;
 
     return {
       AdSoyad: u.fullName,
@@ -3593,18 +3780,24 @@ function ReportSection({
       Rol: ROLE_LABELS[u.role] || u.role,
       Okul: school?.name || "-",
       Sube: u.branch || "-",
+      GenelPuan: generalScore.totalScore,
+      YilPuani: yearScore.totalScore,
+      AyPuani: monthScore.totalScore,
+      SeciliDonemPuani: activeScore.totalScore,
+      CocukPuani: activeScore.childScore,
+      AilePuani: activeScore.familyScore,
+      OkunanSayfa: activeScore.childPages,
+      SeriGun: generalScore.streak,
       ToplamGiris: u.loginCount || 0,
-      DonemGiris: periodLogins,
-      OkunanSayfa: score.childPages,
-      AileSayfa: score.familyPages,
-      CocukPuani: score.childScore,
-      AilePuani: score.familyScore,
-      ToplamPuan: score.totalScore,
-      SeriGun: score.streak,
-      BitenKitap: score.completedBooksCount,
       SonGiris: formatDateTime(u.lastLoginAt),
     };
   });
+
+  const scopedReadings = filterReadingsByPeriod(allReadings, activeFilter);
+  const totalPagesInScope = scopedReadings.reduce(
+    (s, r) => s + (Number(r.pagesReadToday) || 0),
+    0
+  );
 
   const inactiveStudentsCount = rows.filter(
     (r) => r.Rol === ROLE_LABELS.student && r.OkunanSayfa === 0
@@ -3615,27 +3808,53 @@ function ReportSection({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h2 className="text-lg font-bold">
-            Puanlar, Sistem Giriş Sayıları, Seriler & Okuma Raporu
+            Genel, Yıllık ({selectedYear}) & Aylık ({activeMonthLabel}) Puan
+            Raporu
           </h2>
           <p className="text-xs text-slate-500">
-            Çocuk puanı, aile katkısı, toplam puan, giriş sayıları ve okuma
-            serileri
+            Aktif görünüm: <strong>{activeScopeTitle}</strong>
           </p>
         </div>
 
-        <div className="flex items-center gap-2 print:hidden">
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
           <select
-            value={reportPeriod}
-            onChange={(e) => setReportPeriod(e.target.value)}
+            value={reportScope}
+            onChange={(e) => setReportScope(e.target.value)}
+            className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs font-medium"
+          >
+            <option value="general">Genel Puan (Tümü)</option>
+            <option value="year">Yıl Puanı ({selectedYear})</option>
+            <option value="month">
+              Ay Puanı ({activeMonthLabel} {selectedYear})
+            </option>
+          </select>
+
+          <select
+            value={selectedYear}
+            onChange={(e) => setSelectedYear(e.target.value)}
             className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs"
           >
-            <option value="all">Tüm Zamanlar</option>
-            <option value="month">Son 30 Gün</option>
-            <option value="week">Son 7 Gün</option>
+            {availableYears.map((y) => (
+              <option key={y} value={y}>
+                {y}
+              </option>
+            ))}
+          </select>
+
+          <select
+            value={selectedMonth}
+            onChange={(e) => setSelectedMonth(e.target.value)}
+            className="px-3 py-1.5 rounded-xl border border-slate-300 bg-white text-xs"
+          >
+            {MONTHS_TR.map((m) => (
+              <option key={m.code} value={m.code}>
+                {m.label}
+              </option>
+            ))}
           </select>
 
           <button
-            onClick={() => downloadCsv("oku-yorum-rapor.csv", rows)}
+            onClick={() => downloadCsv("oku-yorum-puan-rapor.csv", rows)}
             className="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-medium flex items-center gap-1 cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
@@ -3656,16 +3875,16 @@ function ReportSection({
         <StatCard label="Takip Edilen Kişi" value={rows.length} icon={Users} />
         <StatCard
           label="Toplam Giriş Kaydı"
-          value={rows.reduce((s, r) => s + r.ToplamGiris, 0)}
+          value={loginLogs.length}
           icon={Clock}
         />
         <StatCard
-          label="Toplam Okunan Sayfa"
-          value={totalPages.toLocaleString("tr-TR")}
+          label="Dönem Okunan Sayfa"
+          value={totalPagesInScope.toLocaleString("tr-TR")}
           icon={BookOpen}
         />
         <StatCard
-          label="0 Sayfa Öğrenci"
+          label="0 Sayfa (Dönem)"
           value={inactiveStudentsCount}
           icon={Flame}
         />
@@ -3680,10 +3899,10 @@ function ReportSection({
               {currentUser.role === "admin" && (
                 <th className="px-3 py-2.5">Okul</th>
               )}
-              <th className="px-3 py-2.5">Şube</th>
-              <th className="px-3 py-2.5">Puan (Çocuk / Aile)</th>
-              <th className="px-3 py-2.5">Kaç Kez Girdi?</th>
-              <th className="px-3 py-2.5">Seri / Sayfa</th>
+              <th className="px-3 py-2.5">Genel Puan</th>
+              <th className="px-3 py-2.5">{selectedYear} Yıl Puanı</th>
+              <th className="px-3 py-2.5">{activeMonthLabel} Ay Puanı</th>
+              <th className="px-3 py-2.5">Giriş / Seri</th>
               <th className="px-3 py-2.5 rounded-r-xl">Son Giriş</th>
             </tr>
           </thead>
@@ -3692,34 +3911,28 @@ function ReportSection({
               <tr key={idx} className="hover:bg-slate-50/70">
                 <td className="px-3 py-3">
                   <div className="font-semibold">{r.AdSoyad}</div>
-                  <div className="text-xs text-slate-400">@{r.KullaniciAdi}</div>
+                  <div className="text-xs text-slate-400">
+                    @{r.KullaniciAdi} • {r.Sube}
+                  </div>
                 </td>
                 <td className="px-3 py-3 text-xs font-medium">{r.Rol}</td>
                 {currentUser.role === "admin" && (
                   <td className="px-3 py-3 text-xs">{r.Okul}</td>
                 )}
-                <td className="px-3 py-3 text-xs">{r.Sube}</td>
-                <td className="px-3 py-3">
-                  <div className="font-bold text-indigo-700">
-                    {r.ToplamPuan} puan
-                  </div>
-                  <div className="text-[11px] text-slate-500">
-                    {r.CocukPuani} + {r.AilePuani} aile
-                  </div>
+                <td className="px-3 py-3 font-bold text-indigo-700">
+                  {r.GenelPuan}
                 </td>
-                <td className="px-3 py-3">
-                  <span className="px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 font-bold text-xs">
-                    {r.ToplamGiris} kez
-                  </span>
+                <td className="px-3 py-3 font-bold text-emerald-700">
+                  {r.YilPuani}
+                </td>
+                <td className="px-3 py-3 font-bold text-amber-700">
+                  {r.AyPuani}
                 </td>
                 <td className="px-3 py-3 text-xs">
-                  <span className="font-semibold text-amber-700">
-                    {r.SeriGun} gün
+                  <span className="px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 font-bold">
+                    {r.ToplamGiris} giriş
                   </span>{" "}
-                  •{" "}
-                  <strong className="text-emerald-700">
-                    {r.OkunanSayfa} syf
-                  </strong>
+                  <span className="text-slate-500">• {r.SeriGun}g</span>
                 </td>
                 <td className="px-3 py-3 text-xs text-slate-600">
                   {r.SonGiris}
