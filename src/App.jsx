@@ -70,6 +70,10 @@ const COMPANION_OPTIONS = [
   "Öğretmenim / Arkadaşımla",
 ];
 
+function isFamilyCompanion(companionType) {
+  return companionType === COMPANION_OPTIONS[1];
+}
+
 const MONTHS_TR = [
   { code: "01", label: "Ocak" },
   { code: "02", label: "Şubat" },
@@ -510,8 +514,6 @@ export default function App() {
     pagesReadToday: "",
     date: getTodayStr(),
     companionType: COMPANION_OPTIONS[0],
-    companionNote: "",
-    familyMemberRead: false,
     familyEntries: [
       { relation: "", bookTitle: "", pagesRead: "", note: "" },
     ],
@@ -1045,6 +1047,8 @@ export default function App() {
     todayPagesInput > 0 &&
     previousPagesRead + todayPagesInput >= totalBookPages;
 
+  const showFamilySection = isFamilyCompanion(readingForm.companionType);
+
   const resetReadingForm = () => {
     setReadingForm({
       id: null,
@@ -1054,8 +1058,6 @@ export default function App() {
       pagesReadToday: "",
       date: getTodayStr(),
       companionType: COMPANION_OPTIONS[0],
-      companionNote: "",
-      familyMemberRead: false,
       familyEntries: [
         { relation: "", bookTitle: "", pagesRead: "", note: "" },
       ],
@@ -1139,8 +1141,10 @@ export default function App() {
     try {
       const cumulativePages = prevPagesForBook + pagesReadToday;
       const isCompleted = cumulativePages >= totalPages;
+      const companionType = readingForm.companionType || COMPANION_OPTIONS[0];
+      const familyActive = isFamilyCompanion(companionType);
 
-      const cleanedFamilyEntries = readingForm.familyMemberRead
+      const cleanedFamilyEntries = familyActive
         ? readingForm.familyEntries
             .map((f) => ({
               relation: (f.relation || "").trim() || "Aile Yakını",
@@ -1168,11 +1172,9 @@ export default function App() {
         cumulativePages,
         isCompleted,
         date: readingForm.date || getTodayStr(),
-        companionType: readingForm.companionType || COMPANION_OPTIONS[0],
-        companionNote: readingForm.companionNote.trim(),
-        familyMemberRead:
-          Boolean(readingForm.familyMemberRead) &&
-          cleanedFamilyEntries.length > 0,
+        companionType,
+        companionNote: "",
+        familyMemberRead: familyActive && cleanedFamilyEntries.length > 0,
         familyEntries: cleanedFamilyEntries,
         familyMemberRelation: firstFamily ? firstFamily.relation : "",
         familyBookTitle: firstFamily ? firstFamily.bookTitle : "",
@@ -1529,10 +1531,7 @@ export default function App() {
           (r.companionType && r.companionType !== COMPANION_OPTIONS[0])
         );
       if (sharingFilter === "noted")
-        return Boolean(
-          (r.companionNote || "").trim() ||
-            famList.some((f) => (f.note || "").trim())
-        );
+        return famList.some((f) => (f.note || "").trim());
       return true;
     })
     .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
@@ -2464,7 +2463,7 @@ export default function App() {
                             <strong>
                               {r.date || formatDateOnly(r.createdAt)}
                             </strong>{" "}
-                            • Bugün okunan:{" "}
+- Bugün okunan:{" "}
                             <strong>{r.pagesReadToday} sayfa</strong> / Toplam:{" "}
                             {r.totalPages} sayfa
                             {r.companionType &&
@@ -2472,11 +2471,6 @@ export default function App() {
                               ? ` • ${r.companionType}`
                               : ""}
                           </div>
-                          {r.companionNote && (
-                            <p className="text-xs text-indigo-800 mt-1 bg-indigo-50/70 px-2.5 py-1.5 rounded-lg">
-                              Paylaşım notu: {r.companionNote}
-                            </p>
-                          )}
                           {famList.length > 0 && (
                             <div className="mt-1.5 space-y-1">
                               {famList.map((f, fIdx) => (
@@ -2675,7 +2669,7 @@ export default function App() {
                 <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2.5">
                   <label className="block text-xs font-semibold text-slate-700 flex items-center gap-1.5">
                     <HeartHandshake className="w-4 h-4 text-indigo-600" />
-                    <span>Okuma Paylaşımı & Aile Okuması</span>
+                    <span>Okuma Şekli</span>
                   </label>
 
                   <select
@@ -2695,34 +2689,7 @@ export default function App() {
                     ))}
                   </select>
 
-                  <input
-                    type="text"
-                    value={readingForm.companionNote}
-                    onChange={(e) =>
-                      setReadingForm({
-                        ...readingForm,
-                        companionNote: e.target.value,
-                      })
-                    }
-                    placeholder="Evdeki yakınların veya arkadaşınla konuştuğun kısa bir cümle..."
-                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
-                  />
-
-                  <label className="flex items-center gap-2 text-xs text-indigo-900 font-medium pt-1 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={readingForm.familyMemberRead}
-                      onChange={(e) =>
-                        setReadingForm({
-                          ...readingForm,
-                          familyMemberRead: e.target.checked,
-                        })
-                      }
-                    />
-                    <span>Aile bireyleri de kendi kitaplarından okudu</span>
-                  </label>
-
-                  {readingForm.familyMemberRead && (
+                  {showFamilySection && (
                     <div className="space-y-2 pt-1">
                       {readingForm.familyEntries.map((entry, idx) => (
                         <div
@@ -2731,7 +2698,7 @@ export default function App() {
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="text-[11px] font-semibold text-emerald-900">
-                              Yakın #{idx + 1}
+                              Aile Bireyi #{idx + 1}
                             </span>
                             {readingForm.familyEntries.length > 1 && (
                               <button
@@ -2754,7 +2721,7 @@ export default function App() {
                                 e.target.value
                               )
                             }
-                            placeholder="Yakınlık (örn: Büyükanne, Dayı, Abla, Yakınım)"
+                            placeholder="Yakınlık (örn: Anne, Baba, Kardeş)"
                             className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs"
                           />
 
@@ -2794,7 +2761,7 @@ export default function App() {
                             onChange={(e) =>
                               handleFamilyEntryChange(idx, "note", e.target.value)
                             }
-                            placeholder="Kısa paylaşım notu..."
+                            placeholder="Kısa not..."
                             className="w-full px-2.5 py-1.5 rounded-lg border border-emerald-300 bg-white text-xs"
                           />
                         </div>
@@ -2806,7 +2773,7 @@ export default function App() {
                         className="w-full py-1.5 px-2.5 rounded-lg border border-emerald-300 bg-white hover:bg-emerald-50 text-emerald-800 text-xs font-medium flex items-center justify-center gap-1 cursor-pointer"
                       >
                         <Plus className="w-3.5 h-3.5" />
-                        <span>Başka Aile Bireyi Okuması Ekle</span>
+                        <span>Aile Bireyi Ekle</span>
                       </button>
                     </div>
                   )}
@@ -2891,7 +2858,7 @@ export default function App() {
                           <strong>
                             {r.date || formatDateOnly(r.createdAt)}
                           </strong>{" "}
-                          • Bugün okunan:{" "}
+- Bugün okunan:{" "}
                           <strong className="text-indigo-700">
                             {r.pagesReadToday} sayfa
                           </strong>{" "}
@@ -2900,10 +2867,7 @@ export default function App() {
                         {r.companionType &&
                           r.companionType !== COMPANION_OPTIONS[0] && (
                             <div className="text-[11px] text-indigo-700 mt-1">
-                              Paylaşım: <strong>{r.companionType}</strong>
-                              {r.companionNote
-                                ? ` — “${r.companionNote}”`
-                                : ""}
+                              Okuma şekli: <strong>{r.companionType}</strong>
                             </div>
                           )}
                         {famList.length > 0 && (
@@ -2940,8 +2904,6 @@ export default function App() {
                               date: r.date || getTodayStr(),
                               companionType:
                                 r.companionType || COMPANION_OPTIONS[0],
-                              companionNote: r.companionNote || "",
-                              familyMemberRead: existingFam.length > 0,
                               familyEntries:
                                 existingFam.length > 0
                                   ? existingFam.map((f) => ({
@@ -3727,7 +3689,7 @@ function ReportSection({
             </div>
             <div className="mt-3 pt-3 border-t border-slate-100 text-[11px] text-slate-500">
               Aile katkılı kayıt sayısı: <strong>{familyShares.length}</strong>{" "}
-              • Seçili dönem sınıf sırası:{" "}
+- Seçili dönem sınıf sırası:{" "}
               <strong>
                 {myRank || "-"} / {ranked.length || "-"}
               </strong>
