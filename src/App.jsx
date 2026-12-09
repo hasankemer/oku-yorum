@@ -4,6 +4,7 @@ import {
   doc,
   getDocs,
   addDoc,
+  setDoc,
   updateDoc,
   onSnapshot,
   query,
@@ -35,6 +36,9 @@ import {
   GraduationCap,
   AlertTriangle,
   X,
+  HeartHandshake,
+  DatabaseBackup,
+  Upload,
 } from "lucide-react";
 
 const COLS = {
@@ -57,6 +61,12 @@ const ROLE_BADGES = {
   teacher: "bg-emerald-100 text-emerald-800 border-emerald-200",
   student: "bg-amber-100 text-amber-800 border-amber-200",
 };
+
+const COMPANION_OPTIONS = [
+  "Kendi Kendime",
+  "Ailem / Yakınım (Büyükler, Teyze, Dayı, Kardeş vb.)",
+  "Öğretmenim / Arkadaşımla",
+];
 
 function formatDateTime(iso) {
   if (!iso) return "Henüz girmedi";
@@ -250,6 +260,17 @@ function downloadCsv(filename, rows) {
   URL.revokeObjectURL(url);
 }
 
+function downloadJson(filename, data) {
+  const jsonStr = JSON.stringify(data, null, 2);
+  const blob = new Blob([jsonStr], { type: "application/json;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export default function App() {
   const [schools, setSchools] = useState([]);
   const [users, setUsers] = useState([]);
@@ -315,6 +336,7 @@ export default function App() {
   // Öğretmen filtreleri
   const [teacherSearch, setTeacherSearch] = useState("");
   const [studentFilter, setStudentFilter] = useState("all");
+  const [sharingFilter, setSharingFilter] = useState("all");
 
   // Öğrenci okuma formu
   const [readingForm, setReadingForm] = useState({
@@ -324,6 +346,8 @@ export default function App() {
     totalPages: "",
     pagesReadToday: "",
     date: getTodayStr(),
+    companionType: COMPANION_OPTIONS[0],
+    companionNote: "",
     rating: 5,
     comment: "",
   });
@@ -331,12 +355,16 @@ export default function App() {
   // Rapor filtresi
   const [reportPeriod, setReportPeriod] = useState("all");
 
+  // Yedekle / Geri Yükle durumu
+  const [restoreBusy, setRestoreBusy] = useState(false);
+  const [restoreConfirm, setRestoreConfirm] = useState(null);
+
   const showToast = (message, type = "success") => {
     setToast({ message, type });
     setTimeout(() => setToast(null), 3500);
   };
 
-  // İlk açılışta varsayılan admin oluştur ve koleksiyonları canlı dinle
+  // İlk açılışta varsayılan admin oluştur (varsa dokunmaz) ve koleksiyonları canlı dinle
   useEffect(() => {
     let unsubSchools = () => {};
     let unsubUsers = () => {};
@@ -510,6 +538,7 @@ export default function App() {
     setCurrentUser(null);
     setPwdModalOpen(false);
     setDeleteConfirm(null);
+    setRestoreConfirm(null);
   };
 
   // Parola değiştirme
@@ -835,6 +864,21 @@ export default function App() {
     todayPagesInput > 0 &&
     previousPagesRead + todayPagesInput >= totalBookPages;
 
+  const resetReadingForm = () => {
+    setReadingForm({
+      id: null,
+      bookTitle: "",
+      author: "",
+      totalPages: "",
+      pagesReadToday: "",
+      date: getTodayStr(),
+      companionType: COMPANION_OPTIONS[0],
+      companionNote: "",
+      rating: 5,
+      comment: "",
+    });
+  };
+
   const handleSaveReading = async (e) => {
     e.preventDefault();
     if (!currentUser || currentUser.role !== "student") return;
@@ -893,6 +937,8 @@ export default function App() {
         cumulativePages,
         isCompleted,
         date: readingForm.date || getTodayStr(),
+        companionType: readingForm.companionType || COMPANION_OPTIONS[0],
+        companionNote: readingForm.companionNote.trim(),
         rating: isCompleted ? Number(readingForm.rating) || 5 : null,
         comment: isCompleted ? readingForm.comment.trim() : "",
       };
@@ -912,16 +958,7 @@ export default function App() {
         );
       }
 
-      setReadingForm({
-        id: null,
-        bookTitle: "",
-        author: "",
-        totalPages: "",
-        pagesReadToday: "",
-        date: getTodayStr(),
-        rating: 5,
-        comment: "",
-      });
+      resetReadingForm();
     } catch (err) {
       showToast("Okuma kaydı eklenemedi: " + err.message, "error");
     }
@@ -964,6 +1001,202 @@ export default function App() {
       showToast("Silme işlemi başarısız: " + err.message, "error");
     } finally {
       setDeleteConfirm(null);
+    }
+  };
+
+  // YEDEKLEME (Role bazlı kapsam)
+  const handleExportBackup = () => {
+    if (!currentUser) return;
+    const stamp = getTodayStr();
+
+    if (currentUser.role === "admin") {
+      downloadJson(`oku-yorum-yedek-sistem-${stamp}.json`, {
+        exportedAt: new Date().toISOString(),
+        scope: "admin",
+        schools,
+        users,
+        readings,
+        loginLogs,
+      });
+      showToast("Tüm sistem yedeği indirildi.");
+      return;
+    }
+
+    if (currentUser.role === "school_admin") {
+      const sSchool = schools.filter((s) => s.id === currentUser.schoolId);
+      const sUsers = users.filter(
+        (u) => u.schoolId === currentUser.schoolId && u.role !== "admin"
+      );
+      const sReadings = readings.filter(
+        (r) => r.schoolId === currentUser.schoolId
+      );
+      const sLogs = loginLogs.filter(
+        (l) => l.schoolId === currentUser.schoolId
+      );
+      downloadJson(`oku-yorum-yedek-okul-${stamp}.json`, {
+        exportedAt: new Date().toISOString(),
+        scope: "school_admin",
+        schoolId: currentUser.schoolId,
+        schools: sSchool,
+        users: sUsers,
+        readings: sReadings,
+        loginLogs: sLogs,
+      });
+      showToast("Okul yedeği indirildi.");
+      return;
+    }
+
+    if (currentUser.role === "teacher") {
+      const tStudents = users.filter(
+        (u) =>
+          u.role === "student" &&
+          u.schoolId === currentUser.schoolId &&
+          (!u.teacherId ||
+            u.teacherId === currentUser.id ||
+            u.branch === currentUser.branch)
+      );
+      const studentIds = new Set(tStudents.map((s) => s.id));
+      const tReadings = readings.filter((r) => studentIds.has(r.studentId));
+      downloadJson(`oku-yorum-yedek-sinif-${stamp}.json`, {
+        exportedAt: new Date().toISOString(),
+        scope: "teacher",
+        schoolId: currentUser.schoolId,
+        teacherId: currentUser.id,
+        branch: currentUser.branch || "",
+        users: tStudents,
+        readings: tReadings,
+      });
+      showToast("Sınıf ve okuma yedeği indirildi.");
+    }
+  };
+
+  // YEDEK DOSYASINI OKU & ONAYA SUN
+  const handleSelectBackupFile = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file || !currentUser) return;
+
+    const reader = new FileReader();
+    reader.onload = (ev) => {
+      try {
+        const parsed = JSON.parse(String(ev.target?.result || "{}"));
+        if (!parsed || typeof parsed !== "object") {
+          showToast("Geçersiz yedek dosyası.", "error");
+          return;
+        }
+        const bSchools = Array.isArray(parsed.schools) ? parsed.schools : [];
+        const bUsers = Array.isArray(parsed.users) ? parsed.users : [];
+        const bReadings = Array.isArray(parsed.readings)
+          ? parsed.readings
+          : [];
+        const bLogs = Array.isArray(parsed.loginLogs) ? parsed.loginLogs : [];
+
+        setRestoreConfirm({
+          fileName: file.name,
+          exportedAt: parsed.exportedAt || "-",
+          schools: bSchools,
+          users: bUsers,
+          readings: bReadings,
+          loginLogs: bLogs,
+        });
+      } catch {
+        showToast("JSON dosyası okunamadı.", "error");
+      }
+    };
+    reader.readAsText(file, "utf-8");
+  };
+
+  // GERİ YÜKLEME YÜRÜT (Mevcut veriyi silmeden ID bazlı upsert yapar)
+  const executeRestoreBackup = async () => {
+    if (!restoreConfirm || !currentUser) return;
+    setRestoreBusy(true);
+
+    try {
+      const batch = writeBatch(db);
+      let count = 0;
+
+      if (currentUser.role === "admin") {
+        for (const s of restoreConfirm.schools) {
+          if (!s?.id) continue;
+          const { id, ...rest } = s;
+          batch.set(doc(db, COLS.SCHOOLS, id), rest, { merge: true });
+          count++;
+        }
+        for (const u of restoreConfirm.users) {
+          if (!u?.id) continue;
+          const { id, ...rest } = u;
+          batch.set(doc(db, COLS.USERS, id), rest, { merge: true });
+          count++;
+        }
+        for (const r of restoreConfirm.readings) {
+          if (!r?.id) continue;
+          const { id, ...rest } = r;
+          batch.set(doc(db, COLS.READINGS, id), rest, { merge: true });
+          count++;
+        }
+        for (const l of restoreConfirm.loginLogs) {
+          if (!l?.id) continue;
+          const { id, ...rest } = l;
+          batch.set(doc(db, COLS.LOGIN_LOGS, id), rest, { merge: true });
+          count++;
+        }
+      } else if (currentUser.role === "school_admin") {
+        for (const u of restoreConfirm.users) {
+          if (!u?.id || u.role === "admin") continue;
+          const { id, ...rest } = u;
+          batch.set(
+            doc(db, COLS.USERS, id),
+            { ...rest, schoolId: currentUser.schoolId },
+            { merge: true }
+          );
+          count++;
+        }
+        for (const r of restoreConfirm.readings) {
+          if (!r?.id) continue;
+          const { id, ...rest } = r;
+          batch.set(
+            doc(db, COLS.READINGS, id),
+            { ...rest, schoolId: currentUser.schoolId },
+            { merge: true }
+          );
+          count++;
+        }
+      } else if (currentUser.role === "teacher") {
+        for (const u of restoreConfirm.users) {
+          if (!u?.id || u.role !== "student") continue;
+          const { id, ...rest } = u;
+          batch.set(
+            doc(db, COLS.USERS, id),
+            {
+              ...rest,
+              schoolId: currentUser.schoolId,
+              teacherId: currentUser.id,
+            },
+            { merge: true }
+          );
+          count++;
+        }
+        for (const r of restoreConfirm.readings) {
+          if (!r?.id) continue;
+          const { id, ...rest } = r;
+          batch.set(
+            doc(db, COLS.READINGS, id),
+            { ...rest, schoolId: currentUser.schoolId },
+            { merge: true }
+          );
+          count++;
+        }
+      }
+
+      if (count > 0) {
+        await batch.commit();
+      }
+      showToast(`Yedek geri yüklendi (${count} kayıt işlendi).`);
+    } catch (err) {
+      showToast("Geri yükleme hatası: " + err.message, "error");
+    } finally {
+      setRestoreBusy(false);
+      setRestoreConfirm(null);
     }
   };
 
@@ -1058,6 +1291,11 @@ export default function App() {
                 {dbReady ? "Firestore Bağlı" : "Bağlanıyor..."}
               </span>
             </div>
+
+            <div className="pt-3 border-t border-slate-100 text-center text-[11px] text-slate-500 leading-relaxed">
+              Bu uygulama <strong>Tosya Bilim ve Sanat Merkezi</strong>{" "}
+              tarafından geliştirilmiştir. Aralık 2026
+            </div>
           </form>
         </div>
       </div>
@@ -1076,6 +1314,17 @@ export default function App() {
         u.teacherId === currentUser.id ||
         u.branch === currentUser.branch)
   );
+
+  const teacherReadingsFiltered = readings
+    .filter((r) => myStudents.some((s) => s.id === r.studentId))
+    .filter((r) => {
+      if (sharingFilter === "shared")
+        return r.companionType && r.companionType !== COMPANION_OPTIONS[0];
+      if (sharingFilter === "noted")
+        return Boolean((r.companionNote || "").trim());
+      return true;
+    })
+    .sort((a, b) => (b.createdAt || "").localeCompare(a.createdAt || ""));
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">
@@ -1147,10 +1396,10 @@ export default function App() {
           </div>
         </div>
 
-        <div className="max-w-7xl mx-auto px-4 flex gap-2 border-t border-slate-100">
+        <div className="max-w-7xl mx-auto px-4 flex gap-2 border-t border-slate-100 overflow-x-auto">
           <button
             onClick={() => setActiveTab("dashboard")}
-            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition flex items-center gap-2 cursor-pointer ${
+            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
               activeTab === "dashboard"
                 ? "border-indigo-600 text-indigo-600"
                 : "border-transparent text-slate-600 hover:text-slate-900"
@@ -1162,7 +1411,7 @@ export default function App() {
 
           <button
             onClick={() => setActiveTab("reports")}
-            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition flex items-center gap-2 cursor-pointer ${
+            className={`px-4 py-2.5 text-sm font-medium border-b-2 transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
               activeTab === "reports"
                 ? "border-indigo-600 text-indigo-600"
                 : "border-transparent text-slate-600 hover:text-slate-900"
@@ -1171,6 +1420,20 @@ export default function App() {
             <BarChart3 className="w-4 h-4" />
             <span>Raporlar & Giriş Analizi</span>
           </button>
+
+          {currentUser.role !== "student" && (
+            <button
+              onClick={() => setActiveTab("backup")}
+              className={`px-4 py-2.5 text-sm font-medium border-b-2 transition flex items-center gap-2 whitespace-nowrap cursor-pointer ${
+                activeTab === "backup"
+                  ? "border-indigo-600 text-indigo-600"
+                  : "border-transparent text-slate-600 hover:text-slate-900"
+              }`}
+            >
+              <DatabaseBackup className="w-4 h-4" />
+              <span>Yedekle & Geri Yükle</span>
+            </button>
+          )}
         </div>
       </header>
 
@@ -1910,58 +2173,86 @@ export default function App() {
               </div>
 
               <div className="bg-white p-5 rounded-2xl border border-slate-200 shadow-sm">
-                <h3 className="font-bold text-base mb-3">
-                  Öğrenci Okuma Kayıtları & Kitap Yorumları
-                </h3>
-                <div className="space-y-2.5">
-                  {readings
-                    .filter((r) =>
-                      myStudents.some((s) => s.id === r.studentId)
-                    )
-                    .sort((a, b) =>
-                      (b.createdAt || "").localeCompare(a.createdAt || "")
-                    )
-                    .slice(0, 12)
-                    .map((r) => (
-                      <div
-                        key={r.id}
-                        className="p-3 rounded-xl border border-slate-100 bg-slate-50/60 flex items-start justify-between gap-3"
+                <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
+                  <h3 className="font-bold text-base">
+                    Öğrenci Okuma Kayıtları, Okuma Paylaşımı & Yorumlar
+                  </h3>
+                  <div className="flex gap-1.5">
+                    {[
+                      { id: "all", label: "Tümü" },
+                      { id: "shared", label: "Paylaşımlı" },
+                      { id: "noted", label: "Notlu" },
+                    ].map((sf) => (
+                      <button
+                        key={sf.id}
+                        onClick={() => setSharingFilter(sf.id)}
+                        className={`px-2.5 py-1 rounded-lg text-xs font-medium cursor-pointer ${
+                          sharingFilter === sf.id
+                            ? "bg-indigo-600 text-white"
+                            : "bg-slate-100 text-slate-600"
+                        }`}
                       >
-                        <div>
-                          <div className="text-sm font-semibold">
-                            {r.studentName}{" "}
-                            <span className="text-slate-400 font-normal">•</span>{" "}
-                            <span className="text-indigo-700">{r.bookTitle}</span>{" "}
-                            <span className="text-xs text-slate-500">
-                              ({r.author})
-                            </span>
-                          </div>
-                          <div className="text-xs text-slate-600 mt-0.5">
-                            Tarih:{" "}
-                            <strong>
-                              {r.date || formatDateOnly(r.createdAt)}
-                            </strong>{" "}
-                            • Bugün okunan:{" "}
-                            <strong>{r.pagesReadToday} sayfa</strong> / Toplam:{" "}
-                            {r.totalPages} sayfa
-                          </div>
-                          {r.comment && (
-                            <p className="text-xs italic text-slate-700 mt-1.5 bg-white p-2 rounded-lg border border-slate-200">
-                              “{r.comment}” {r.rating ? `(${r.rating}/5 ★)` : ""}
-                            </p>
-                          )}
-                        </div>
-                        <button
-                          onClick={() =>
-                            setDeleteConfirm({ type: "reading", item: r })
-                          }
-                          title="Kaydı Sil"
-                          className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
-                      </div>
+                        {sf.label}
+                      </button>
                     ))}
+                  </div>
+                </div>
+
+                <div className="space-y-2.5">
+                  {teacherReadingsFiltered.slice(0, 15).map((r) => (
+                    <div
+                      key={r.id}
+                      className="p-3 rounded-xl border border-slate-100 bg-slate-50/60 flex items-start justify-between gap-3"
+                    >
+                      <div>
+                        <div className="text-sm font-semibold">
+                          {r.studentName}{" "}
+                          <span className="text-slate-400 font-normal">•</span>{" "}
+                          <span className="text-indigo-700">{r.bookTitle}</span>{" "}
+                          <span className="text-xs text-slate-500">
+                            ({r.author})
+                          </span>
+                        </div>
+                        <div className="text-xs text-slate-600 mt-0.5">
+                          Tarih:{" "}
+                          <strong>
+                            {r.date || formatDateOnly(r.createdAt)}
+                          </strong>{" "}
+                          • Bugün okunan:{" "}
+                          <strong>{r.pagesReadToday} sayfa</strong> / Toplam:{" "}
+                          {r.totalPages} sayfa
+                          {r.companionType &&
+                          r.companionType !== COMPANION_OPTIONS[0]
+                            ? ` • ${r.companionType}`
+                            : ""}
+                        </div>
+                        {r.companionNote && (
+                          <p className="text-xs text-indigo-800 mt-1 bg-indigo-50/70 px-2.5 py-1.5 rounded-lg">
+                            Paylaşım notu: {r.companionNote}
+                          </p>
+                        )}
+                        {r.comment && (
+                          <p className="text-xs italic text-slate-700 mt-1.5 bg-white p-2 rounded-lg border border-slate-200">
+                            “{r.comment}” {r.rating ? `(${r.rating}/5 ★)` : ""}
+                          </p>
+                        )}
+                      </div>
+                      <button
+                        onClick={() =>
+                          setDeleteConfirm({ type: "reading", item: r })
+                        }
+                        title="Kaydı Sil"
+                        className="p-1.5 text-slate-400 hover:text-red-600 cursor-pointer"
+                      >
+                        <Trash2 className="w-4 h-4" />
+                      </button>
+                    </div>
+                  ))}
+                  {teacherReadingsFiltered.length === 0 && (
+                    <p className="text-xs text-slate-400 text-center py-6">
+                      Seçili filtreye uygun kayıt bulunamadı.
+                    </p>
+                  )}
                 </div>
               </div>
             </div>
@@ -2117,6 +2408,42 @@ export default function App() {
                   />
                 </div>
 
+                {/* Kapsayıcı Okuma Arkadaşı / Paylaşım Alanı */}
+                <div className="p-3 rounded-xl bg-slate-50 border border-slate-200/80 space-y-2">
+                  <label className="block text-xs font-semibold text-slate-700 flex items-center gap-1.5">
+                    <HeartHandshake className="w-4 h-4 text-indigo-600" />
+                    <span>Okuma Paylaşımı (İsteğe Bağlı)</span>
+                  </label>
+                  <select
+                    value={readingForm.companionType}
+                    onChange={(e) =>
+                      setReadingForm({
+                        ...readingForm,
+                        companionType: e.target.value,
+                      })
+                    }
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                  >
+                    {COMPANION_OPTIONS.map((opt) => (
+                      <option key={opt} value={opt}>
+                        {opt}
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    type="text"
+                    value={readingForm.companionNote}
+                    onChange={(e) =>
+                      setReadingForm({
+                        ...readingForm,
+                        companionNote: e.target.value,
+                      })
+                    }
+                    placeholder="Evdeki yakınların veya arkadaşınla konuştuğun kısa bir cümle..."
+                    className="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-white text-xs"
+                  />
+                </div>
+
                 {willCompleteBook && (
                   <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 space-y-2">
                     <div className="text-xs font-semibold text-amber-900 flex items-center gap-1">
@@ -2164,18 +2491,7 @@ export default function App() {
                   {readingForm.id && (
                     <button
                       type="button"
-                      onClick={() =>
-                        setReadingForm({
-                          id: null,
-                          bookTitle: "",
-                          author: "",
-                          totalPages: "",
-                          pagesReadToday: "",
-                          date: getTodayStr(),
-                          rating: 5,
-                          comment: "",
-                        })
-                      }
+                      onClick={resetReadingForm}
                       className="px-3 py-2.5 rounded-xl border border-slate-300 text-xs cursor-pointer"
                     >
                       İptal
@@ -2209,6 +2525,13 @@ export default function App() {
                         </strong>{" "}
                         / {r.totalPages} sayfa
                       </div>
+                      {r.companionType &&
+                        r.companionType !== COMPANION_OPTIONS[0] && (
+                          <div className="text-[11px] text-indigo-700 mt-1">
+                            Paylaşım: <strong>{r.companionType}</strong>
+                            {r.companionNote ? ` — “${r.companionNote}”` : ""}
+                          </div>
+                        )}
                       {r.comment && (
                         <p className="text-xs text-slate-700 mt-1.5 bg-white p-2 rounded-lg border border-slate-200">
                           “{r.comment}” {r.rating ? `(${r.rating}/5 ★)` : ""}
@@ -2225,6 +2548,9 @@ export default function App() {
                             totalPages: String(r.totalPages || ""),
                             pagesReadToday: String(r.pagesReadToday || ""),
                             date: r.date || getTodayStr(),
+                            companionType:
+                              r.companionType || COMPANION_OPTIONS[0],
+                            companionNote: r.companionNote || "",
                             rating: r.rating || 5,
                             comment: r.comment || "",
                           })
@@ -2267,7 +2593,101 @@ export default function App() {
             setReportPeriod={setReportPeriod}
           />
         )}
+
+        {/* ================= YEDEKLE & GERİ YÜKLE ================= */}
+        {activeTab === "backup" && currentUser.role !== "student" && (
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
+                  <Download className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="font-bold text-base">Yedek Al (JSON İndir)</h2>
+                  <p className="text-xs text-slate-500">
+                    {currentUser.role === "admin"
+                      ? "Tüm okul, kullanıcı, okuma ve giriş kayıtlarını indirir."
+                      : currentUser.role === "school_admin"
+                      ? "Okulunuzdaki öğretmen, öğrenci ve okuma kayıtlarını indirir."
+                      : "Sınıfınızdaki öğrenci ve okuma kayıtlarını indirir."}
+                  </p>
+                </div>
+              </div>
+
+              <button
+                onClick={handleExportBackup}
+                className="w-full py-2.5 px-4 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer"
+              >
+                <Download className="w-4 h-4" />
+                <span>Yedek Dosyasını İndir</span>
+              </button>
+            </div>
+
+            <div className="bg-white p-6 rounded-2xl border border-slate-200 shadow-sm space-y-4">
+              <div className="flex items-center gap-2.5">
+                <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                  <Upload className="w-5 h-5" />
+                </div>
+                <div>
+                  <h2 className="font-bold text-base">Yedekten Geri Yükle</h2>
+                  <p className="text-xs text-slate-500">
+                    Daha önce indirdiğin JSON yedeğini seçerek kayıtları
+                    Firestore'a geri yükler.
+                  </p>
+                </div>
+              </div>
+
+              <label className="w-full py-2.5 px-4 rounded-xl border-2 border-dashed border-slate-300 hover:border-emerald-500 text-slate-700 text-sm font-medium flex items-center justify-center gap-2 cursor-pointer">
+                <Upload className="w-4 h-4 text-emerald-600" />
+                <span>JSON Yedek Dosyası Seç</span>
+                <input
+                  type="file"
+                  accept="application/json,.json"
+                  onChange={handleSelectBackupFile}
+                  className="hidden"
+                />
+              </label>
+            </div>
+          </div>
+        )}
       </main>
+
+      {/* GERİ YÜKLEME ONAY MODALI */}
+      {restoreConfirm && (
+        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-md w-full p-6 shadow-xl border border-slate-100">
+            <div className="flex items-center gap-2 text-indigo-700 font-bold text-base mb-2">
+              <DatabaseBackup className="w-5 h-5" />
+              <span>Yedek Geri Yükleme Onayı</span>
+            </div>
+            <p className="text-xs text-slate-500 mb-3">
+              Dosya: <strong>{restoreConfirm.fileName}</strong>
+            </p>
+            <div className="text-xs text-slate-700 bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-1 mb-5">
+              <div>Okul kaydı: {restoreConfirm.schools.length}</div>
+              <div>Kullanıcı kaydı: {restoreConfirm.users.length}</div>
+              <div>Okuma kaydı: {restoreConfirm.readings.length}</div>
+              <div>Giriş kaydı: {restoreConfirm.loginLogs.length}</div>
+            </div>
+            <div className="flex justify-end gap-2">
+              <button
+                onClick={() => setRestoreConfirm(null)}
+                disabled={restoreBusy}
+                className="px-4 py-2 rounded-xl border border-slate-300 text-xs font-medium cursor-pointer"
+              >
+                Vazgeç
+              </button>
+              <button
+                onClick={executeRestoreBackup}
+                disabled={restoreBusy}
+                className="px-4 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 disabled:bg-emerald-300 text-white text-xs font-semibold cursor-pointer"
+              >
+                {restoreBusy ? "Yükleniyor..." : "Geri Yükle"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* PAROLA DEĞİŞTİRME MODALI */}
       {pwdModalOpen && (
